@@ -39,6 +39,16 @@
     return (n > 0 ? '+' : '') + n.toFixed(1) + '%';
   }
 
+  /** Dollars for a cost, with cents when they exist: a plan that says $2.9 reads like a guess. */
+  function money(n) {
+    if (n === null || n === undefined || !isFinite(n)) { return 'n/a'; }
+    if (Math.abs(n) >= 1000) { return usd(n); }
+    // cents matter on a $2.95 gas bill and are noise on a $154 one
+    if (Math.abs(n) >= 100) { return '$' + Math.round(n); }
+    var digits = Math.abs(n - Math.round(n)) > 0.004 ? 2 : 0;
+    return '$' + n.toFixed(digits);
+  }
+
   function num(n) { return n.toLocaleString('en-US'); }
 
   function el(tag, cls, text) {
@@ -420,9 +430,9 @@
     { key: 'category', label: 'Category' },
     { key: 'tvl_usd', label: 'TVL', cls: 'num' },
     { key: 'change_7d', label: '7d', cls: 'num' },
-    { key: 'age_days', label: 'No token for', cls: 'num' },
-    { key: 'implied_value_usd', label: 'Implied value', cls: 'num' },
-    { key: 'farm_cost_usd', label: 'Farm cost / time', cls: 'num' }
+    { key: 'age_days', label: 'No token', cls: 'num' },
+    { key: 'implied_value_usd', label: 'Implied', cls: 'num' },
+    { key: 'farm_cost_usd', label: 'Cost / time', cls: 'num' }
   ];
 
   function renderBoard() {
@@ -456,10 +466,11 @@
 
       var nameCell = el('td', 'name');
       nameCell.textContent = r.name;
-      nameCell.title = r.slug;
+      nameCell.title = r.name + ' · ' + r.slug;
       tr.appendChild(nameCell);
 
       var catCell = el('td', 'cat');
+      catCell.title = (r.on_watchlist ? 'on the watchlist · ' : 'below the floor · ') + (r.category || 'no category');
       catCell.appendChild(el('span', 'tag ' + (r.on_watchlist ? 'watch' : 'early'), r.on_watchlist ? 'watchlist' : 'early'));
       catCell.appendChild(document.createTextNode(' ' + (r.category || '—')));
       tr.appendChild(catCell);
@@ -476,10 +487,15 @@
 
       var valueCell = el('td', 'num');
       valueCell.title = r.confidence + ' confidence · range ' + usd(r.implied_low_usd) + ' – ' + usd(r.implied_high_usd) + ' (category p25–p75)';
+      var dot = el('i', 'conf conf-' + r.confidence);
+      dot.title = r.confidence + ' confidence: ' + r.confidence_basis;
+      valueCell.appendChild(dot);
       valueCell.appendChild(el('span', 'value', usd(r.implied_value_usd)));
       tr.appendChild(valueCell);
 
-      tr.appendChild(el('td', 'num cost', '$' + r.farm_cost_usd + ' · ' + (r.farm_minutes / 60).toFixed(1) + 'h'));
+      var costCell = el('td', 'num cost', money(r.farm_cost_usd) + ' · ' + (r.farm_minutes / 60).toFixed(1) + 'h');
+      costCell.title = '$' + r.farm_cost_usd.toFixed(2) + ' and ' + r.farm_minutes + ' minutes across ' + r.farm_steps.length + ' steps';
+      tr.appendChild(costCell);
       body.appendChild(tr);
     });
     table.appendChild(body);
@@ -504,6 +520,16 @@
     sub.textContent = row.slug + ' · ' + (row.category || 'no category') + ' · ' + row.chains.slice(0, 3).join(', ') +
       (row.chains.length > 3 ? ' +' + (row.chains.length - 3) : '');
     drawer.appendChild(sub);
+
+    drawer.appendChild(el('h2', null, 'Farm plan · ' + money(row.farm_cost_usd) + ' and ' + row.farm_minutes + ' min'));
+    var list = el('ol', 'steps');
+    row.farm_steps.forEach(function (s) {
+      var li = el('li', null, s.step);
+      li.appendChild(el('div', 'meta', money(s.cost_usd) + ' · ' + s.minutes + ' min'));
+      list.appendChild(li);
+    });
+    drawer.appendChild(list);
+
 
     var wf = el('table', 'waterfall');
     var base = parseFloat((row.multiple_basis.match(/base ×([0-9.]+)/) || [0, '0'])[1]);
@@ -541,15 +567,6 @@
     (row.risk_notes || []).forEach(function (note) { notes.appendChild(el('li', null, note)); });
     drawer.appendChild(notes);
 
-
-    drawer.appendChild(el('h2', null, 'Farm plan · $' + row.farm_cost_usd + ' and ' + row.farm_minutes + ' min'));
-    var list = el('ol', 'steps');
-    row.farm_steps.forEach(function (s) {
-      var li = el('li', null, s.step);
-      li.appendChild(el('div', 'meta', '$' + s.cost_usd + ' · ' + s.minutes + ' min'));
-      list.appendChild(li);
-    });
-    drawer.appendChild(list);
 
     var peers = D.live.filter(function (l) { return (l.category || 'none') === (row.category || 'none'); })
       .sort(function (a, b) { return b.multiple - a.multiple; }).slice(0, 4);

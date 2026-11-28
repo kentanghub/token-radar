@@ -94,16 +94,16 @@ html, body {
   align-items: start;
 }
 
-.shell.with-drawer { grid-template-columns: 236px minmax(0, 1fr) 392px; }
+.shell.with-drawer { grid-template-columns: 208px minmax(0, 1fr) 344px; }
 
 .rail {
   border-right: 1px solid var(--rule);
-  padding: 16px 16px 26px 34px;
+  padding: 16px 14px 26px 20px;
   font-size: 11.5px;
   background: var(--paper-2);
 }
 
-.main { padding: 16px 24px 26px; background: var(--paper); }
+.main { padding: 16px 20px 26px; background: var(--paper); min-width: 0; overflow-x: auto; }
 
 /* ---------- rail ---------- */
 
@@ -238,6 +238,7 @@ html, body {
 
 table.board-table {
   width: 100%;
+  table-layout: fixed;
   border-collapse: collapse;
   font-size: 12px;
   font-variant-numeric: tabular-nums;
@@ -311,7 +312,7 @@ table.board-table {
 
 .drawer {
   border-left: 1px solid var(--rule);
-  padding: 16px 24px 30px 20px;
+  padding: 16px 20px 30px 18px;
   background: #fff;
   position: sticky;
   top: 0;
@@ -377,3 +378,36 @@ table.board-table {
 .vsbar .vs-q2 { background: #9c5c12; }
 .vsbar .vs-q3 { background: #16233a; }
 .vsbar .vs-q4 { background: #0f6a60; }
+
+/* Fixed columns, so the right-hand figures are never the ones pushed off the page.
+   The percentages sum to 100: a fixed pixel width on top of them would overflow the table by
+   exactly that many pixels, which is what clipped the last column. */
+.board-table th:nth-child(1), .board-table td:nth-child(1) { width: 5%; }
+.board-table th:nth-child(2), .board-table td:nth-child(2) { width: 22%; }
+.board-table th:nth-child(3), .board-table td:nth-child(3) { width: 22%; }
+.board-table th:nth-child(4), .board-table td:nth-child(4) { width: 9.5%; }
+.board-table th:nth-child(5), .board-table td:nth-child(5) { width: 8%; }
+.board-table th:nth-child(6), .board-table td:nth-child(6) { width: 9.5%; }
+.board-table th:nth-child(7), .board-table td:nth-child(7) { width: 11%; }
+.board-table th:nth-child(8), .board-table td:nth-child(8) { width: 13%; }
+.board-table td { padding: 7px 6px; }
+.board-table thead th { padding: 7px 6px; }
+
+/* ---------- confidence, as a dot you can read at a glance ---------- */
+
+.conf {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  margin-right: 6px;
+  vertical-align: 2px;
+}
+
+.conf-high { background: var(--teal); }
+.conf-medium { background: var(--amber); }
+.conf-low { background: #b9b2a3; }
+
+/* With a row open the rail steps aside: the table keeps its full width instead of truncating. */
+.shell.with-drawer { grid-template-columns: 0 minmax(0, 1fr) 344px; }
+.shell.with-drawer .rail { display: none; }

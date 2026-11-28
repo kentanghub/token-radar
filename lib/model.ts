@@ -729,15 +729,34 @@ function farmPlan(p: SnapshotProtocol, age: number | null): FarmStep[] {
   const category = (p.category ?? '').toLowerCase();
   const steps: FarmStep[] = [];
 
+  // Where the position is actually opened. A curator or an allocator does not run a deposit app: its
+  // vaults live inside a host lending market, and a plan that sends the reader to a non-existent
+  // interface is worse than no plan.
+  const entry = (() => {
+    if (category.includes('curator') || category.includes('allocator') || category.includes('liquidity manager')) {
+      return `${p.name} is a curator, not a venue: its vaults sit inside a host lending market, so join the vault it ` +
+        `manages from the vault page the curator lists, on ${chain}, with a fresh wallet that holds no history of farming other launches`;
+    }
+    if (category.includes('cdp') || category.includes('stablecoin')) {
+      return `Open ${p.name}'s own mint or vault interface on ${chain} with a fresh wallet that holds no history of farming other launches`;
+    }
+    if (category.includes('prediction')) {
+      return `Open ${p.name}'s market page on ${chain} with a fresh wallet; on a prediction market the position is a set of open trades, not a deposit`;
+    }
+    if (category.includes('index') || category.includes('basis')) {
+      return `Open ${p.name}'s subscription page on ${chain} with a fresh wallet; a basis or index product is entered by subscribing, not by supplying liquidity`;
+    }
+    return `Open ${p.name}'s own app on ${chain} and connect a fresh wallet that holds no history of farming other launches`;
+  })();
   steps.push({
-    step: `Open ${p.name}'s own app on ${chain} and connect a fresh wallet that holds no history of farming other launches`,
+    step: entry,
     cost_usd: gas.approve,
     minutes: 10,
   });
 
   if (size === 'large') {
     steps.push({
-      step: `Deposit into ${p.name}'s deepest vault on ${chain} in two tranches a week apart, so the deposit is not read as one opportunistic lump (~$${gas.enter} of ${chain} gas each time)`,
+      step: `Deposit into the largest ${p.name} vault on ${chain} in two tranches a week apart, so the deposit is not read as one opportunistic lump (~$${gas.enter} of ${chain} gas each time)`,
       cost_usd: Math.round(gas.enter * 2 * 100) / 100,
       minutes: 45,
     });
