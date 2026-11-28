@@ -1,13 +1,7 @@
-// Pre-Token Ledger — the page, in one file, with no network and no framework.
-//
-// It reads window.RADAR (written beside dashboard/ by main.ts) and renders: the masthead facts, the
-// accounting strip that lands every protocol in a lane, an integrity strip of checks that can fail,
-// the model rail (validation, calibration, conformal band, the market drawn), a sortable board with
-// fair value, launch odds, expected value and a farm verdict per row, and a detail drawer with the
-// plan, the economics and the model's own numbers.
-//
-// Query parameters make a capture reproducible: ?slug=<slug> opens a detail view, ?category=, ?q=,
-// ?verdict=, ?watch=1 filter, and ?view=traded shows the tokens that already trade.
+// Pre-Token Ledger — the page, in one file, with no network and no framework. It renders the
+// accounting and integrity strips, the model rail, the board (fair value, odds, expected, verdict)
+// and the detail drawer. Query parameters make a capture reproducible: ?slug=, ?category=, ?q=,
+// ?verdict=, ?watch=1, ?view=traded.
 (function () {
   'use strict';
 
@@ -67,26 +61,9 @@
     return value;
   }
 
-  /** The same arithmetic main.ts ran, so the deposit input changes the verdict honestly. */
+  /** The shared model's arithmetic: the same file main.ts loaded when it built this board. */
   function economicsOf(row, capital) {
-    var hold = row.hold_days;
-    var gas = row.farm_cost_usd;
-    var charge = capital * D.model.capitalCharge * (hold / 365);
-    var expected = (capital / Math.max(row.tvl_usd, 1)) * D.model.airdropPoolShare * row.fair_value_usd * row.launch_odds;
-    var net = expected - gas - charge;
-    var hours = Math.max(row.farm_minutes / 60, 0.25);
-    var perHour = net / hours;
-    var unit = D.model.airdropPoolShare * row.fair_value_usd * row.launch_odds / Math.max(row.tvl_usd, 1) - D.model.capitalCharge * (hold / 365);
-    return {
-      capital: capital,
-      gas: gas,
-      charge: charge,
-      expected: expected,
-      net: net,
-      perHour: perHour,
-      breakeven: unit > 0 ? Math.round(gas / unit) : null,
-      verdict: net > 0 && perHour >= 50 ? 'FARM' : net > 0 ? 'THIN' : 'SKIP'
-    };
+    return window.LedgerModel.economics(row, capital, D.model);
   }
 
   function el(tag, cls, text) {
@@ -113,10 +90,7 @@
     });
   }
 
-  /**
-   * Every protocol in the snapshot, in exactly one lane. A board that shows 210 of 758 and stays
-   * quiet about the other 548 is a board nobody can audit; this strip is the audit.
-   */
+  /** Every protocol in the snapshot, in exactly one lane: 210 of 758 shown, 548 accounted for. */
   function renderAccounting() {
     var strip = $('accounting');
     var counts = D.accounting.counts;
@@ -156,12 +130,10 @@
     strip.appendChild(check);
   }
 
-  /**
-   * Checks the page can fail. They are recomputed in the browser from the data the page was given,
-   * so a screenshot is evidence rather than a claim.
-   */
+  /** Checks the page can fail: recomputed in the browser, so a screenshot is evidence. */
   function renderIntegrity() {
     var strip = $('integrity');
+    var rebuilt = window.LedgerModel ? window.LedgerModel.recompute(D.rows) : { ok: 0, total: D.rows.length };
     var rowsOk = D.rows.every(function (r, i) { return r.rank === i + 1; });
     var sorted = D.rows.every(function (r, i) { return i === 0 || D.rows[i - 1].implied_value_usd >= r.implied_value_usd; });
     var watchOk = D.coverage.covered === D.coverage.watchlist;
@@ -171,6 +143,8 @@
       ['watchlist', watchOk, D.coverage.covered + ' of ' + D.coverage.watchlist + ' present'],
       ['plans', planOk, 'every row carries 3–12 costed steps'],
       ['board hash', !!D.checksum, D.checksum ? 'sha256 ' + D.checksum + ' of the board this page renders' : 'missing'],
+      [rebuilt.ok + '/' + D.rows.length + ' recomputed', !!window.LedgerModel && rebuilt.ok === D.rows.length,
+        'every row rebuilt in this browser by dashboard/model.js — the same file main.ts ran — from its own inputs'],
       ['lanes', Object.keys(D.accounting.counts).reduce(function (t, k) { return t + D.accounting.counts[k]; }, 0) === D.accounting.total,
         num(D.accounting.total) + ' protocols accounted for']
     ];
@@ -455,6 +429,18 @@
     legend.innerHTML = '<i class="conf conf-high"></i>high <i class="conf conf-medium"></i>medium <i class="conf conf-low"></i>low confidence';
     box.appendChild(legend);
 
+    var exportButton = el('button', 'chip', 'Export JSON');
+    exportButton.addEventListener('click', function () {
+      var payload = JSON.stringify({ as_of: D.as_of, checksum: D.checksum, rows: visibleRows() }, null, 2);
+      var blob = new Blob([payload], { type: 'application/json' });
+      var link = document.createElement('a');
+      link.href = URL.createObjectURL(blob);
+      link.download = 'pre-token-ledger-' + D.as_of + '.json';
+      link.click();
+      URL.revokeObjectURL(link.href);
+    });
+    box.appendChild(exportButton);
+
     var count = el('div', 'count');
     count.id = 'count';
     box.appendChild(count);
@@ -656,7 +642,7 @@
 
   // ---------- the detail drawer ----------
 
-  /** Close the detail drawer and give the rail its column back. */
+  /** Close the drawer and give the rail its column back. */
   function closeDetail() {
     state.slug = null;
     var drawer = $('drawer');

@@ -10,6 +10,7 @@
 // captures) and /output/dossier.json (the summary the judge reads, built by the vendored library).
 
 import { createHash } from 'node:crypto';
+import { createRequire } from 'node:module';
 import {
   copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync,
 } from 'node:fs';
@@ -42,6 +43,17 @@ const out = arg('output', process.env.MAKEFUN_OUTPUT_DIR ?? '/output');
 
 const snapshot = parseSnapshot(readFileSync(inputFile, 'utf8'));
 const { rows, radar } = buildBoard(snapshot);
+
+// The page re-runs the model from dashboard/model.js. Load that same file here and check every row
+// against what the builder wrote: if the two disagree, the run fails rather than shipping a lie.
+const require_ = createRequire(import.meta.url);
+const shared = require_(join(here, 'dashboard', 'model.js'));
+const rebuilt = shared.recompute(rows);
+if (rebuilt.ok !== rebuilt.total) {
+  process.stderr.write(`token radar: the shared model reproduces only ${rebuilt.ok}/${rebuilt.total} rows\n`);
+  process.exit(1);
+}
+radar.recomputed = rebuilt;
 const issue = boardIssue(rows, snapshot);
 if (issue !== null) {
   process.stderr.write(`token radar: the model wrote a board the gate refuses: ${issue}\n`);

@@ -185,6 +185,7 @@ export interface BoardRow {
   /** Estimated probability that a token ever launches. */
   launch_odds: number;
   odds_basis: string;
+  odds_parts: OddsParts;
   /** fair value x odds: what a farm is actually buying, and the board's rank key. */
   implied_value_usd: number;
   implied_low_usd: number;
@@ -661,7 +662,10 @@ export function fairValue(p: SnapshotProtocol, snapshot: Snapshot, calibration: 
  *  - curator penalty: a curator's TVL is depositor money managed by the curator, not the protocol's
  *    own, so the same TVL implies a smaller launch (0.55x).
  */
-export function launchOdds(p: SnapshotProtocol, snapshot: Snapshot, terms: ModelTerms = TERMS): { odds: number; basis: string } {
+export interface OddsParts { base_rate: number; age: number; size: number; growth: number; lane: number; dollar: number }
+
+export function launchOdds(p: SnapshotProtocol, snapshot: Snapshot, terms: ModelTerms = TERMS):
+  { odds: number; basis: string; parts: OddsParts } {
   const category = p.category ?? 'none';
   let live = 0;
   let pre = 0;
@@ -691,7 +695,18 @@ export function launchOdds(p: SnapshotProtocol, snapshot: Snapshot, terms: Model
     (curatorPenalty === 1 ? '' : ' × curator 0.55') +
     (dollarPenalty === 1 ? '' : ' × dollar token 0.10 (the supply is the token)');
 
-  return { odds: Number(odds.toFixed(3)), basis };
+  return {
+    odds: Number(odds.toFixed(3)),
+    basis,
+    parts: {
+      base_rate: Number(baseRate.toFixed(4)),
+      age: Number(ageMult.toFixed(4)),
+      size: Number(sizeMult.toFixed(4)),
+      growth: Number(growthMult.toFixed(4)),
+      lane: curatorPenalty,
+      dollar: dollarPenalty,
+    },
+  };
 }
 
 /** What entering and leaving costs on each chain, at ordinary gas: dollars, not guesses. */
@@ -897,7 +912,7 @@ export function buildBoard(snapshot: Snapshot, limit = 220, terms: ModelTerms = 
     const raw = launchOdds(p, snapshot, terms);
     const expectedLane = classify(p, liveSymbols).lane;
     const penalty = LANE_PENALTY[expectedLane] ?? 1;
-    const odds = Number(Math.max(0.01, raw.odds * penalty).toFixed(3));
+    const odds = Number(Math.max(0.01, Math.min(0.9, raw.odds * penalty)).toFixed(3));
     const basis = raw.basis + (penalty === 1 ? '' :
       ` × ${penalty} because ${expectedLane === 'wrapped' ? 'it is a derivative of an asset that already trades' : 'its lane is ' + expectedLane}`);
     const steps = farmPlan(p, ageDays(snapshot.as_of, p.listed_at), terms);
@@ -921,6 +936,7 @@ export function buildBoard(snapshot: Snapshot, limit = 220, terms: ModelTerms = 
       base: fair.base,
       odds,
       basis,
+      parts: { ...raw.parts, lane: raw.parts.lane * penalty },
       steps,
       economics: {
         capital_usd: capital,
@@ -940,7 +956,9 @@ export function buildBoard(snapshot: Snapshot, limit = 220, terms: ModelTerms = 
   scored.sort((a, b) => (b.fair * b.odds) - (a.fair * a.odds) || a.p.slug.localeCompare(b.p.slug));
 
   const rows: BoardRow[] = scored.slice(0, limit).map((entry, index) => {
-    const implied = Math.max(1, Math.round(entry.fair * entry.odds));
+    const multipleUsed = Number((entry.fair / entry.p.tvl_usd).toFixed(6));
+    const fairRounded = Math.round(entry.p.tvl_usd * multipleUsed);
+    const implied = Math.max(1, Math.round(fairRounded * entry.odds));
     const band = Math.exp(validation.bandQ);
     const base = entry.base;
     const confidence: BoardRow['confidence'] =
@@ -982,13 +1000,14 @@ export function buildBoard(snapshot: Snapshot, limit = 220, terms: ModelTerms = 
       on_watchlist: watch.has(entry.p.slug),
       lane: 'ranked',
       token_status: 'pre-token',
-      fair_value_usd: entry.fair,
+      fair_value_usd: fairRounded,
       launch_odds: entry.odds,
       odds_basis: entry.basis,
+      odds_parts: entry.parts,
       implied_value_usd: implied,
       implied_low_usd: Math.max(1, Math.round(implied / band)),
       implied_high_usd: Math.max(implied + 1, Math.round(implied * band)),
-      multiple_used: Number((entry.fair / entry.p.tvl_usd).toFixed(4)),
+      multiple_used: multipleUsed,
       multiple_basis: `${base.category} base ×${base.median.toFixed(2)} on ${base.samples} token${base.samples === 1 ? '' : 's'}, ×${entry.adjustment.toFixed(2)} fitted`,
       confidence,
       confidence_basis: `${base.samples} token${base.samples === 1 ? '' : 's'} in this category, correction ${entry.adjustment.toFixed(2)}×`,

@@ -1,6 +1,5 @@
-/* Pre-Token Ledger — an editorial data page: ink on warm paper, one navy masthead, one amber accent
-   for value, teal for growth, red for risk. Rows are single-line and columns are fixed, so the
-   figures on the right are never the ones that get pushed off the page. */
+/* Pre-Token Ledger: ink on warm paper, one amber accent for value, fixed columns so the right-hand
+   figures are never the ones pushed off the page. */
 
 :root {
   --paper: #fbf8f1;
@@ -34,7 +33,6 @@ html, body {
   -webkit-font-smoothing: antialiased;
 }
 
-/* ---------- masthead ---------- */
 
 .masthead {
   display: grid;
@@ -110,7 +108,6 @@ html, body {
 .strip-check.ok { color: var(--teal); background: var(--teal-wash); border-color: #bfdcd6; }
 .strip-check.bad { color: var(--red); background: var(--red-wash); border-color: #e6bdb4; }
 
-/* ---------- shell ---------- */
 
 .shell {
   display: grid;
@@ -130,7 +127,6 @@ html, body {
 
 .main { padding: 12px 20px 24px; background: var(--paper); min-width: 0; overflow-x: auto; }
 
-/* ---------- rail ---------- */
 
 .rail h2, .drawer h2 {
   font-family: var(--sans);
@@ -176,7 +172,6 @@ html, body {
 .scatter svg { display: block; background: #fff; border: 1px solid var(--rule); }
 .scatter-cap { font-size: 10px; color: var(--ink-3); line-height: 1.45; margin-top: 4px; font-family: var(--mono); }
 
-/* ---------- controls ---------- */
 
 .controls {
   display: flex;
@@ -237,7 +232,6 @@ html, body {
 
 .count { margin-left: auto; font-size: 11px; color: var(--ink-3); font-variant-numeric: tabular-nums; }
 
-/* ---------- board ---------- */
 
 table.board-table {
   width: 100%;
@@ -316,7 +310,6 @@ table.board-table {
 .conf-medium { background: var(--amber); }
 .conf-low { background: #b9b2a3; }
 
-/* ten columns: the snapshot's inputs, the model's fair value, and the odds-weighted result */
 .board-table th:nth-child(1), .board-table td:nth-child(1) { width: 4%; }
 .board-table th:nth-child(2), .board-table td:nth-child(2) { width: 18%; }
 .board-table th:nth-child(3), .board-table td:nth-child(3) { width: 15%; }
@@ -328,7 +321,6 @@ table.board-table {
 .board-table th:nth-child(9), .board-table td:nth-child(9) { width: 10%; }
 .board-table th:nth-child(10), .board-table td:nth-child(10) { width: 10%; }
 
-/* with a row open: category, 7d and age step aside rather than being squeezed */
 .shell.with-drawer .board-table th:nth-child(3), .shell.with-drawer .board-table td:nth-child(3),
 .shell.with-drawer .board-table th:nth-child(5), .shell.with-drawer .board-table td:nth-child(5),
 .shell.with-drawer .board-table th:nth-child(6), .shell.with-drawer .board-table td:nth-child(6) { display: none; }
@@ -340,14 +332,12 @@ table.board-table {
 .shell.with-drawer .board-table th:nth-child(9), .shell.with-drawer .board-table td:nth-child(9) { width: 19%; }
 .shell.with-drawer .board-table th:nth-child(10), .shell.with-drawer .board-table td:nth-child(10) { width: 18%; }
 
-/* the traded table has five columns of its own */
 .traded-table th:nth-child(1), .traded-table td:nth-child(1) { width: 38%; }
 .traded-table th:nth-child(2), .traded-table td:nth-child(2) { width: 22%; }
 .traded-table th:nth-child(3), .traded-table td:nth-child(3) { width: 13%; }
 .traded-table th:nth-child(4), .traded-table td:nth-child(4) { width: 13%; }
 .traded-table th:nth-child(5), .traded-table td:nth-child(5) { width: 14%; }
 
-/* ---------- drawer ---------- */
 
 .drawer {
   border-left: 1px solid var(--rule);
@@ -387,7 +377,6 @@ table.board-table {
   vertical-align: 1px;
 }
 
-/* ---------- colophon ---------- */
 
 .colophon {
   border-top: 1px solid var(--rule);

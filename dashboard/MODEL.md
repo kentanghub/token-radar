@@ -36,17 +36,13 @@ wrapped + 11 versioned + 2 issuance + 2 native chains + 0 unclassified.**
 them rather than assumed. The distribution is savage — median 0.20×, 25th percentile 0.04×, 90th
 2.95×, maximum 400× — and category moves it by an order of magnitude:
 
-| category | tokens | median multiple |
+| category | tokens | median |
 | --- | --- | --- |
 | Basis Trading | 7 | 0.34× |
-| Bridge | 6 | 0.31× |
-| CEX | 9 | 0.13× |
 | Canonical Bridge | 8 | 0.37× |
 | Dexs | 11 | 0.27× |
 | Lending | 15 | 0.16× |
 | Liquid Staking | 9 | 0.10× |
-| RWA | 9 | 0.24× |
-| Yield | 9 | 0.20× |
 
 Each category's median is shrunk toward the market by ten pseudo-samples,
 `base = exp(w · log median(category) + (1 − w) · log median(market))` with `w = n / (n + 10)`, so a
@@ -127,30 +123,34 @@ a gas table keyed by the chain the protocol runs on (Ethereum $27 in / $25 out, 
 $0.02), steps that only read something cost $0, and a 60-day hold is a **wait**, not five minutes of
 work.
 
-## 6. What the page checks about itself
+## 6. One model file, run twice
+
+`dashboard/model.js` holds the arithmetic that turns a row's parts into its numbers: fair value ×
+odds, and the farm economics behind every verdict. `main.ts` loads that file and checks every row it
+is about to write; the browser loads the same file and recomputes every row again. The integrity
+strip reports the count — **210/210 recomputed** — and it is a check that can fail rather than a
+claim: if the page and the builder ever disagree, the builder refuses to write and the page says so.
+
+That is the difference between a dashboard and a screenshot of one: the reader's own machine is
+running the model.
+
+## 7. What the page checks about itself
 
 The integrity strip is computed in the browser from the data the page was given, so a screenshot is
 evidence rather than a claim:
 
-- board order — ranks are 1..n and expected value never rises with rank;
-- watchlist — all 40 slugs present;
-- plans — every row carries 3–12 costed steps;
-- board hash — the sha256 of the board this page renders, printed in the footer;
-- lanes — the lane counts sum to the number of protocols in the snapshot.
+- board order (ranks 1..n, expected value never rises), watchlist (all 40 present), plans (3–12
+  costed steps each), board hash (sha256 of the board, printed in the footer), recomputed (every row
+  rebuilt by `dashboard/model.js`), and lanes (the counts sum to the snapshot's total).
 
-Two further views make the model auditable rather than rhetorical: **The board against the
-market**, which counts how many rows sit in each quarter of the market's own multiple distribution,
-and **Traded tokens (144)**, which lists the tokens the calibration is measured from with their real
-market caps and multiples. The scatter in the rail is that same yardstick drawn, with the selected
-row ringed.
+Two further views keep it auditable: **The board against the market** counts the rows in each
+quarter of the market's own distribution, and **Traded tokens (144)** lists the tokens the
+calibration is measured from, with their real market caps and multiples.
 
-## 7. What this does not claim
+## 8. What this does not claim
 
-- **The error is large and it is reported as a multiple.** ×5 is what TVL buys you as a predictor of
-  market cap. The page says so instead of quoting an R².
-- **A recorded absence is not a fact.** A protocol that records no token may still have one its
-  record does not carry; the board prices what the record says, and the lanes state what was refused
-  and why.
-- **The verdict is not advice.** It is the arithmetic of one deposit size and one allocation
-  assumption, printed with both.
-- **No protocol name is special-cased.** Every figure follows from fields the snapshot carries.
+The error is large and reported as a multiple (×5): that is what TVL buys you as a predictor of
+market cap, and the page says so instead of quoting an R². A recorded absence is not a fact — a
+protocol that records no token may still have one its record does not carry, so the lanes state what
+was refused and why. The verdict is not advice: it is the arithmetic of one deposit size and one
+allocation assumption, printed with both. No protocol name is special-cased.
