@@ -33,7 +33,7 @@ function arg(name: string, fallback: string): string {
   return inline === undefined ? fallback : inline.slice(name.length + 3);
 }
 
-const inputArg = arg('input', '/input');
+const inputArg = arg('input', process.env.MAKEFUN_INPUT_DIR ?? '/input');
 const inputFile = inputArg.endsWith('.json') ? inputArg : join(inputArg, 'snapshot.json');
 if (!existsSync(inputFile)) {
   process.stderr.write(`token radar: no snapshot at ${inputFile}\n`);
