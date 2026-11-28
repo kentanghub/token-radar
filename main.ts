@@ -74,7 +74,8 @@ mkdirSync(out, { recursive: true });
 const boardRows = rows.map((row) => ({
   ...row,
   farm_steps: row.farm_steps.map(
-    (step, at) => `${at + 1}. ${step.step.trim()} — $${step.cost_usd.toFixed(2)} gas, ${step.minutes} min`,
+    (step, at) =>
+      `${at + 1}. ${step.step.trim()} — ${step.cost_usd > 0 ? `$${step.cost_usd.toFixed(2)} gas` : 'no gas'}, ${step.minutes} min`,
   ),
 }));
 for (const row of boardRows) {
