@@ -137,3 +137,12 @@ table.board-table {width:100%;table-layout:fixed;border-collapse:collapse;font-s
 td.pos {color:var(--teal)}
 td.neg {color:var(--red)}
 .per-hour {display:block;font-family:var(--mono);font-size:9px;line-height:1.1}
+.best {display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px;padding:6px 8px;margin:0 0 7px;background:#fff;border:1px solid var(--rule);border-left:3px solid var(--teal)}
+.best-label{font-size:8.5px;letter-spacing:.12em;text-transform:uppercase;color:var(--teal);font-weight:700}
+.best-item{display:flex;align-items:baseline;gap:5px;border:0;background:none;padding:1px 2px;font:inherit;font-size:11px;color:var(--ink);cursor:pointer}
+.best-item:hover{color:var(--amber)}
+.best-item b{font-family:var(--mono);font-size:10.5px;color:var(--teal)}
+.best-item i{font-style:normal;font-size:9px;color:var(--ink-3)}
+.best-note{font-size:9.5px;color:var(--ink-3);margin-left:auto}
+.robust{display:inline-block;margin-left:4px;padding:0 3px;border:1px solid var(--teal);border-radius:2px;color:var(--teal);font-size:7.5px;letter-spacing:.06em;text-transform:uppercase;font-style:normal}
+.compare-table.sens th:nth-child(1),.compare-table.sens td:nth-child(1){width:24%}.compare-table.sens th:nth-child(2),.compare-table.sens td:nth-child(2),.compare-table.sens th:nth-child(3),.compare-table.sens td:nth-child(3),.compare-table.sens th:nth-child(4),.compare-table.sens td:nth-child(4){width:25.33%;text-align:right}.compare-table.sens td{font-size:10px}

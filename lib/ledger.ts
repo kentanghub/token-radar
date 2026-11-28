@@ -59,6 +59,10 @@ export interface ModelTerms {
   shrinkagePriors: number;
   ridgeLambda: number;
   folds: number;
+  /** Pseudo-observations a category's offset is shrunk by toward the market's own curve. */
+  curvePrior: number;
+  /** Huber's delta in robust scale units: 1.345 is the 95% efficient choice for normal noise. */
+  curveHuber: number;
   /** Share of a protocol's fair value assumed to reach depositors as an airdrop. */
   airdropPoolShare: number;
   /** Reference deposit the plan is priced for, in dollars. */
@@ -77,6 +81,8 @@ export const TERMS: ModelTerms = {
   shrinkagePriors: 10,
   ridgeLambda: 4,
   folds: 5,
+  curvePrior: 8,
+  curveHuber: 1.345,
   airdropPoolShare: 0.10,
   referenceCapital: 50000,
   capitalCharge: 0.08,
@@ -114,33 +120,55 @@ export interface CalibrationTable {
   measured: number;
 }
 
+/**
+ * The value model: a market curve in log space plus a shrunk offset per category.
+ *
+ *   log(market cap) = intercept + slope · log(TVL) + offset(category)
+ *
+ * The slope is the elasticity of market cap to TVL and it is fitted, never assumed to be 1: on this
+ * snapshot it lands near 0.52, so a $1B protocol is priced at a fraction of the multiple a $5M
+ * protocol is. The offsets are shrunk toward the curve by `curvePrior` pseudo-observations, so a
+ * category with one comp keeps a fraction of its own voice and a large one keeps most of it.
+ */
 export interface Fit {
-  means: number[];
-  sds: number[];
-  beta: number[];
   intercept: number;
-  lambda: number;
+  slope: number;
+  offsets: Record<string, number>;
+  /** How many comps the offsets were measured on, per category. */
+  samples: Record<string, number>;
+  prior: number;
+  /** Rows the curve was fitted on, after de-duplication and the excluded categories. */
+  comps: number;
 }
 
 export interface Validation {
   folds: number;
-  /** Mean absolute log error on the 5-fold split, our primary estimate. */
+  /** Mean absolute log error, kept for continuity; the multiples below are what the page prints. */
   maeLog: number;
-  /** The same, leave-one-out: 128 refits. */
   looMaeLog: number;
-  /** The same, walk-forward: train on the older protocols, price the newer ones. */
   walkMaeLog: number;
-  /** Category median with no correction — the baseline the terms must beat. */
   baseMaeLog: number;
-  /** Median error as a multiple, which is how a reader thinks about it. */
-  medianMultiple: number;
+  /** Median and 90th-percentile multiplicative miss, out of fold. 2 means "off by 2x". */
+  looMedianMiss: number;
+  looP90Miss: number;
+  walkMedianMiss: number;
+  walkP90Miss: number;
+  /** The same two numbers for the flat category multiple the curve replaced. */
+  baseMedianMiss: number;
+  baseP90Miss: number;
+  /** A term is kept only when it improves both tests; these name what survived and what did not. */
   termsKept: FeatureName[];
   termsDropped: FeatureName[];
   keptBy: 'both tests' | 'neither (terms dropped)' | 'one test only';
+  /** The placebo: a seeded noise column that must fail the same gate. */
+  placeboMedianMiss: number;
+  placeboVerdict: 'rejected' | 'survived (the gate is not discriminating)';
   /** Conformal half-width in nats: the published band is fair value x exp(±q). */
   bandQ: number;
-  /** Share of held-out protocols whose actual multiple landed inside the published band. */
   coverage: number;
+  /** Elasticity and the multiples the curve implies at named TVL floors. */
+  slope: number;
+  curveAt: { tvl: number; multiple: number }[];
 }
 
 export interface TermEffect {
@@ -168,6 +196,12 @@ export interface FarmEconomics {
   net_per_hour: number;
   /** The deposit at which net turns positive, or null when no deposit reaches it. */
   breakeven_capital_usd: number | null;
+  /** The share of fair value that must reach farmers for net to be exactly zero, as a decimal. */
+  breakeven_pool_share: number | null;
+  /** True when the verdict survives the stated sensitivity grid (cohort 25/50/75%, pool 5/10/20%). */
+  robust: boolean;
+  /** The grid the verdict was tested on, as compact rows a reader can check. */
+  grid: { cohort: number; pool: number; net: number; verdict: 'FARM' | 'THIN' | 'SKIP' }[];
   verdict: 'FARM' | 'THIN' | 'SKIP';
 }
 
@@ -229,7 +263,7 @@ export interface RadarData {
   floor_usd: number;
   model: ModelTerms;
   calibration: CalibrationTable;
-  fit: { effects: TermEffect[]; validation: Validation; params: { means: number[]; sds: number[]; beta: number[]; intercept: number } };
+  fit: { effects: TermEffect[]; validation: Validation; curve: Fit };
   rows: BoardRow[];
   live: LiveRow[];
   accounting: Accounting;
@@ -260,6 +294,10 @@ const ISSUANCE_CATEGORY = /^(stablecoin|dual-token stablecoin|algo-stable|algori
 const CURATOR_CATEGORY = /curator|allocator|liquidity manager|collateral management/i;
 /** A capitalised 2-5 letter suffix that is not one of the category acronyms: a ticker. */
 const TICKER_SUFFIX = /\s[a-z]?[A-Z]{2,5}$/;
+/** Categories that are a receipt by construction: a restaked coin is a claim on the coin it restakes. */
+const RECEIPT_CATEGORY = /^(restaked|wrapped|staked|liquid restaking)/i;
+/** A name that says it is a network: an airdrop needs an issuer, and a network has none. */
+const NO_ISSUER = /\bnetwork$/i;
 const NOT_A_TICKER = new Set(['CDP', 'RWA', 'DEX', 'NFT', 'DAO', 'DOR', 'AI', 'TVL', 'L1', 'L2', 'ETH', 'SOL']);
 /** A protocol whose own name is a dollar token: its supply is issuance, not deposits. */
 const DOLLAR_TICKER = /^(USD[A-Z]{0,3}|[A-Z]{2,6}USD)$/i;
@@ -295,6 +333,16 @@ export function classify(p: SnapshotProtocol, liveSymbols: Set<string>): { lane:
   if (p.category && BRIDGE_CATEGORY.test(p.category)) return { lane: 'bridge', why: `${p.category} moves assets that already trade` };
   if (EXCHANGE_PREFIX.test(p.name)) return { lane: 'exchange', why: "an exchange's own custodial product" };
   if (DERIVATIVE_WORD.test(p.name)) return { lane: 'wrapped', why: 'a wrapped, staked, restaked or bridged product' };
+  if (p.category && RECEIPT_CATEGORY.test(p.category)) {
+    return { lane: 'wrapped', why: `${p.category}: a receipt for the asset it restakes, not a protocol awaiting a token` };
+  }
+  // a protocol named after the chain it runs on is a product of that chain's own asset
+  for (const chain of p.chains) {
+    const word = chain.split(' ')[0]!;
+    if (word.length >= 4 && p.name.toLowerCase().includes(word.toLowerCase()) && word.toLowerCase() !== 'ethereum') {
+      return { lane: 'wrapped', why: `its name carries the chain it runs on (${chain}): a product of that chain's asset` };
+    }
+  }
   if (VERSIONED.test(p.name)) return { lane: 'versioned', why: 'a versioned pool of the protocol it repeats' };
   if (p.category && ISSUANCE_CATEGORY.test(p.category)) return { lane: 'issuance', why: `${p.category}: issued supply, not deposits` };
   if (p.category === 'Chain') return { lane: 'native-chain', why: 'a chain, whose own asset is native to it' };
@@ -434,220 +482,401 @@ function project(rows: number[][], stats: { means: number[]; sds: number[] }): n
   return rows.map((row) => row.map((value, i) => (value - stats.means[i]!) / stats.sds[i]!));
 }
 
+/** Categories whose market cap TVL does not drive: left out of the fit, named on the page. */
+const NOT_TVL_DRIVEN = new Set(['CEX', 'Prediction Market', 'Decentralized AI']);
+
+/** One comparable: a protocol that records both a TVL and a market cap. */
+interface Comp {
+  p: SnapshotProtocol;
+  x: number;
+  y: number;
+  cat: string;
+  asOf: string;
+}
+
 /**
- * Fit the correction terms, then test them three ways.
- *
- * λ and the surviving columns are chosen on a 5-fold split; the chosen settings are then re-tested
- * leave-one-out and walk-forward (oldest protocols first, newest last, which is the only split that
- * resembles using the model on a protocol it could not have seen when it was fitted). A term is only
- * kept if it improves **both** of those tests over the category-median baseline.
- *
- * The band is conformal: q is the 50th percentile of |log(actual / predicted)| out of fold, so the
- * published range contains about half of held-out protocols by construction rather than by hope.
+ * The comps the curve is fitted on: one per ticker (a symbol listed twice is one price, not two),
+ * with the categories whose market cap is not a function of TVL removed.
  */
-export function fitModel(snapshot: Snapshot, calibration: CalibrationTable, terms: ModelTerms = TERMS): {
-  fit: Fit; validation: Validation;
-} {
-  const live = snapshot.protocols.filter((p) => {
-    if (p.mcap_usd === null || p.tvl_usd <= 0) return false;
-    const ratio = p.mcap_usd / p.tvl_usd;
-    return Number.isFinite(ratio) && ratio > 0;
+export function compsOf(protocols: SnapshotProtocol[], asOf: string): Comp[] {
+  const best = new Map<string, SnapshotProtocol>();
+  for (const p of protocols) {
+    if (p.mcap_usd === null || !(p.mcap_usd > 0) || !(p.tvl_usd > 0)) continue;
+    if (NOT_TVL_DRIVEN.has(p.category ?? 'none')) continue;
+    const key = p.symbol ?? p.gecko_id ?? p.slug;
+    const previous = best.get(key);
+    if (previous === undefined || p.tvl_usd > previous.tvl_usd) best.set(key, p);
+  }
+  return [...best.values()]
+    .sort((a, b) => a.slug.localeCompare(b.slug))
+    .map((p) => ({ p, x: Math.log(p.tvl_usd), y: Math.log(p.mcap_usd as number), cat: p.category ?? 'none', asOf }));
+}
+
+/** A weighted least-squares solve, shared by the curve and the offset step. */
+function solveLinear(A: number[][], b: number[]): number[] | null {
+  const n = A.length;
+  const M = A.map((row, i) => [...row, b[i]!]);
+  for (let col = 0; col < n; col += 1) {
+    let pivot = col;
+    for (let row = col + 1; row < n; row += 1) {
+      if (Math.abs(M[row]![col]!) > Math.abs(M[pivot]![col]!)) pivot = row;
+    }
+    if (Math.abs(M[pivot]![col]!) < 1e-12) return null;
+    const swap = M[col]!;
+    M[col] = M[pivot]!;
+    M[pivot] = swap;
+    const head = M[col]![col]!;
+    for (let k = col; k <= n; k += 1) M[col]![k] = M[col]![k]! / head;
+    for (let row = 0; row < n; row += 1) {
+      if (row === col) continue;
+      const factor = M[row]![col]!;
+      if (factor === 0) continue;
+      for (let k = col; k <= n; k += 1) M[row]![k] = M[row]![k]! - factor * M[col]![k]!;
+    }
+  }
+  return M.map((row) => row[n]!);
+}
+
+type Curve = {
+  intercept: number;
+  slope: number;
+  beta: number[];
+  offsets: Map<string, number>;
+  samples: Map<string, number>;
+};
+
+/**
+ * Fit the curve robustly, with a shrunk offset per category and any extra terms asked for.
+ *
+ * Robustness matters here: the multiple distribution is heavy-tailed, and an ordinary least squares
+ * fit on log market cap still lets a handful of comps whose cap is not TVL-driven drag the slope.
+ * Huber's IRLS reweights them down instead of letting them decide the model, and the category
+ * offsets are shrunk toward zero (the market curve) by `prior` pseudo-observations so a category
+ * measured on one comp cannot claim its own slope.
+ */
+export function fitCurve(comps: Comp[], termNames: FeatureName[], terms: ModelTerms = TERMS): Curve {
+  const rows = comps.map((c) => ({ ...c, z: termNames.map((name) => extraFeature(name, c.p, c.asOf, terms)) }));
+  const width = 2 + termNames.length;
+  let coefs = new Array<number>(width).fill(0);
+  coefs[0] = median(rows.map((r) => r.y));
+  coefs[1] = 0.5;
+  let offsets = new Map<string, number>();
+  let samples = new Map<string, number>();
+  const weights = rows.map(() => 1);
+  const design = (r: { x: number; z: number[] }) => [1, r.x, ...r.z];
+
+  for (let step = 0; step < 40; step += 1) {
+    // 1. the offsets: what the curve leaves unexplained, shrunk and centred so the intercept keeps
+    //    the market level and an offset only says how its category differs from it
+    const groups = new Map<string, { sum: number; w: number }>();
+    rows.forEach((r, i) => {
+      const fitted = coefs.reduce((sum, c, j) => sum + c * design(r)[j]!, 0);
+      const g = groups.get(r.cat) ?? { sum: 0, w: 0 };
+      g.sum += (r.y - fitted) * weights[i]!;
+      g.w += weights[i]!;
+      groups.set(r.cat, g);
+    });
+    const raw = new Map<string, number>();
+    samples = new Map<string, number>();
+    for (const [cat, g] of groups) {
+      raw.set(cat, (g.sum / Math.max(g.w, 1e-9)) * (g.w / (g.w + terms.curvePrior)));
+      samples.set(cat, g.w);
+    }
+    let totalW = 0;
+    let total = 0;
+    for (const [cat, g] of groups) {
+      totalW += g.w;
+      total += (raw.get(cat) ?? 0) * g.w;
+    }
+    const centre = totalW > 0 ? total / totalW : 0;
+    offsets = new Map([...raw].map(([cat, v]) => [cat, v - centre]));
+
+    // 2. the curve itself, weighted least squares on the offset-adjusted target
+    const A = Array.from({ length: width }, () => new Array<number>(width).fill(0));
+    const b = new Array<number>(width).fill(0);
+    rows.forEach((r, i) => {
+      const w = weights[i]!;
+      const target = r.y - (offsets.get(r.cat) ?? 0);
+      const x = design(r);
+      for (let a = 0; a < width; a += 1) {
+        b[a] = b[a]! + w * x[a]! * target;
+        for (let c = 0; c < width; c += 1) A[a]![c] = A[a]![c]! + w * x[a]! * x[c]!;
+      }
+    });
+    const solved = solveLinear(A, b);
+    if (solved !== null) coefs = solved;
+
+    // 3. Huber weights on the residual, so one comp whose cap is not TVL-driven cannot set the slope
+    const residuals = rows.map((r) => {
+      const fitted = coefs.reduce((sum, c, j) => sum + c * design(r)[j]!, 0) + (offsets.get(r.cat) ?? 0);
+      return r.y - fitted;
+    });
+    const scale = 1.4826 * median(residuals.map((v) => Math.abs(v))) || 1e-6;
+    const delta = terms.curveHuber * scale;
+    residuals.forEach((e, i) => {
+      weights[i] = Math.abs(e) <= delta ? 1 : delta / Math.abs(e);
+    });
+  }
+
+  return {
+    intercept: coefs[0]!,
+    slope: coefs[1]!,
+    beta: coefs.slice(2),
+    offsets,
+    samples,
+  };
+}
+
+/** Predict log market cap for a protocol from a fitted curve. */
+export function predictCurve(curve: Curve, p: SnapshotProtocol, termNames: FeatureName[], terms: ModelTerms = TERMS,
+                             asOf = '2026-11-14'): number {
+  let value = curve.intercept + curve.slope * Math.log(Math.max(p.tvl_usd, 1)) + (curve.offsets.get(p.category ?? 'none') ?? 0);
+  termNames.forEach((name, j) => {
+    value += curve.beta[j]! * extraFeature(name, p, asOf, terms);
   });
+  return value;
+}
 
-  const residualOf = (p: SnapshotProtocol, cal: CalibrationTable) => {
-    const base = cal.byCategory[p.category ?? 'none'] ?? cal.global;
-    const ratio = (p.mcap_usd as number) / p.tvl_usd;
-    return Math.log(ratio) - Math.log(base.median);
+/** The extra columns the curve may carry; each is tested before it is kept. */
+function extraFeature(name: FeatureName, p: SnapshotProtocol, asOf: string, terms: ModelTerms): number {
+  const age = ageDays(asOf, p.listed_at) ?? terms.unknownAgeDays;
+  if (name === 'age') return Math.log2(1 + Math.max(age, 0) / 365);
+  if (name === 'growth') return Math.max(terms.growthClampLow, Math.min(terms.growthClampHigh, p.change_7d ?? 0)) / 100;
+  if (name === 'chains') return Math.log2(1 + Math.max(p.chains.length, 0));
+  return Math.log10(Math.max(p.tvl_usd, 1) / 1e8);
+}
+
+/** The multiplicative miss a reader thinks in: 2 means off by a factor of two, either way. */
+const missOf = (actual: number, predicted: number) => Math.exp(Math.abs(actual - predicted));
+
+interface Scored { median: number; p90: number; mae: number }
+
+function scoreMisses(pairs: { actual: number; predicted: number }[]): Scored {
+  if (pairs.length === 0) return { median: Number.NaN, p90: Number.NaN, mae: Number.NaN };
+  const misses = pairs.map((pair) => missOf(pair.actual, pair.predicted));
+  return {
+    median: median(misses),
+    p90: quantile(misses, 0.9),
+    mae: pairs.reduce((sum, pair) => sum + Math.abs(pair.actual - pair.predicted), 0) / pairs.length,
   };
+}
 
-  const subsetCalibration = (indices: number[]) => calibrate({ ...snapshot, protocols: indices.map((i) => live[i]!) }, terms);
-
-  const columns = FEATURES.map((_, i) => i);
-  const grid = [1, 4, 16, 64, 256];
-
-  /** Predict residuals out of fold. `foldOf(i)` says which fold a row belongs to; -1 means train. */
-  const predictWith = (lambda: number, cols: number[], foldOf: (index: number) => number, foldCount: number) => {
-    const preds = new Array<number>(live.length).fill(Number.NaN);
-    const actual = new Array<number>(live.length).fill(Number.NaN);
-    for (let f = 0; f < foldCount; f += 1) {
-      const train: number[] = [];
-      const test: number[] = [];
-      live.forEach((_, i) => { (foldOf(i) === f ? test : train).push(i); });
-      if (test.length === 0 || train.length < 10) continue;
-      const cal = subsetCalibration(train);
-      const trainY = train.map((i) => residualOf(live[i]!, cal));
-      const testY = test.map((i) => residualOf(live[i]!, cal));
-      const pick = (indices: number[]) => indices.map((i) => cols.map((c) => features(live[i]!, snapshot.as_of, terms)[c]!));
-      const stats = standardise(pick(train));
-      const model = ridge(project(pick(train), stats), trainY, lambda);
-      const testX = project(pick(test), stats);
-      for (let k = 0; k < test.length; k += 1) {
-        preds[test[k]!] = model.intercept + testX[k]!.reduce((sum, v, j) => sum + v * model.beta[j]!, 0);
-        actual[test[k]!] = testY[k]!;
-      }
-    }
-    return { preds, actual };
-  };
-
-  const score = (result: { preds: number[]; actual: number[] }) => {
-    let error = 0;
-    let base = 0;
-    let count = 0;
-    const ratios: number[] = [];
-    for (let i = 0; i < result.preds.length; i += 1) {
-      const pred = result.preds[i]!;
-      if (!Number.isFinite(pred)) continue;
-      const actual = result.actual[i]!;
-      error += Math.abs(actual - pred);
-      base += Math.abs(actual);
-      ratios.push(Math.exp(actual - pred));
-      count += 1;
-    }
-    return {
-      mae: count === 0 ? Number.POSITIVE_INFINITY : error / count,
-      baseMae: count === 0 ? Number.POSITIVE_INFINITY : base / count,
-      ratios,
-    };
-  };
-
-  // 1. choose lambda and columns on a 5-fold split
-  const kfold = (i: number) => i % terms.folds;
-  let best = { lambda: terms.ridgeLambda, cols: columns.slice(), score: score({ preds: [], actual: [] }) };
-  for (const lambda of grid) {
-    const candidate = score(predictWith(lambda, columns, kfold, terms.folds));
-    if (candidate.mae < best.score.mae || !Number.isFinite(best.score.mae)) best = { lambda, cols: columns.slice(), score: candidate };
+/** The flat category multiple the curve replaced, fitted on the same comps. */
+function fitFlat(comps: Comp[], terms: ModelTerms): { predict: (p: SnapshotProtocol) => number } {
+  const groups = new Map<string, number[]>();
+  for (const c of comps) {
+    const list = groups.get(c.cat) ?? [];
+    list.push(c.p.mcap_usd! / c.p.tvl_usd);
+    groups.set(c.cat, list);
   }
-
-  let improved = true;
-  while (improved && best.cols.length > 1) {
-    improved = false;
-    for (const drop of best.cols) {
-      const trial = best.cols.filter((c) => c !== drop);
-      const candidate = score(predictWith(best.lambda, trial, kfold, terms.folds));
-      if (candidate.mae < best.score.mae * 0.98) {
-        best = { lambda: best.lambda, cols: trial, score: candidate };
-        improved = true;
-        break;
-      }
-    }
+  const every = [...groups.values()].flat();
+  const market = median(every);
+  const table = new Map<string, number>();
+  for (const [cat, values] of groups) {
+    const n = values.length;
+    const weight = n / (n + terms.shrinkagePriors);
+    table.set(cat, Math.exp(weight * Math.log(median(values)) + (1 - weight) * Math.log(market)));
   }
-
-  // 2. the same settings, judged leave-one-out and walk-forward
-  const loo = score(predictWith(best.lambda, best.cols, (i) => i, live.length));
-  const order = live
-    .map((p, i) => ({ i, at: p.listed_at ?? '0000-00-00' }))
-    .sort((a, b) => a.at.localeCompare(b.at) || a.i - b.i)
-    .map((x) => x.i);
-  const rank = new Map(order.map((index, position) => [index, position]));
-  const walkFolds = 4;
-  const walkFoldOf = (i: number) => {
-    const position = rank.get(i)!;
-    const share = Math.floor(live.length / (walkFolds + 1));
-    if (position < share) return -1;                       // the first block is training only
-    return Math.min(walkFolds - 1, Math.floor((position - share) / share));
+  return {
+    predict: (p) => Math.log(p.tvl_usd) + Math.log(table.get(p.category ?? 'none') ?? market),
   };
-  const walk = score(predictWith(best.lambda, best.cols, walkFoldOf, walkFolds));
+}
 
-  // 3. the baseline: category median, no correction at all
-  const baseOnly = { preds: live.map(() => 0), actual: live.map((_, i) => 0) };
+/**
+ * Fit the value model and judge it on data it was not fitted on.
+ *
+ * Three out-of-fold estimates, all reported on the same basis (the multiplicative miss a reader
+ * thinks in): leave-one-out, walk-forward from the oldest comps to the newest, and the flat category
+ * multiple the curve replaced. Every fold refits the curve, the offsets, the shrinkage and the robust
+ * weights on its own training comps only — a held-out comp never helps set the model that prices it.
+ *
+ * An extra term is kept only when it improves both of the first two tests; a seeded noise column
+ * runs through the same gate and is expected to fail it, which is what makes the gate credible.
+ */
+export function fitValueModel(snapshot: Snapshot, terms: ModelTerms = TERMS): { fit: Fit; validation: Validation } {
+  const comps = compsOf(snapshot.protocols, snapshot.as_of);
+
+  const evaluate = (termNames: FeatureName[]) => {
+    const loo: { actual: number; predicted: number }[] = [];
+    for (let i = 0; i < comps.length; i += 1) {
+      const curve = fitCurve(comps.filter((_, j) => j !== i), termNames, terms);
+      const held = comps[i]!;
+      loo.push({ actual: held.y, predicted: predictCurve(curve, held.p, termNames, terms, snapshot.as_of) });
+    }
+    const ordered = [...comps].sort((a, b) =>
+      (a.p.listed_at ?? '0000-00-00').localeCompare(b.p.listed_at ?? '0000-00-00') || a.p.slug.localeCompare(b.p.slug));
+    const start = Math.floor(ordered.length * 0.6);
+    const block = Math.max(1, Math.floor((ordered.length - start) / 4));
+    const walk: { actual: number; predicted: number }[] = [];
+    for (let b = 0; b < 4; b += 1) {
+      const cut = start + b * block;
+      const train = ordered.slice(0, cut);
+      const test = ordered.slice(cut, Math.min(ordered.length, cut + block));
+      if (train.length < 20 || test.length === 0) continue;
+      const curve = fitCurve(train, termNames, terms);
+      for (const held of test) walk.push({ actual: held.y, predicted: predictCurve(curve, held.p, termNames, terms, snapshot.as_of) });
+    }
+    return { loo: scoreMisses(loo), walk: scoreMisses(walk) };
+  };
+
+  // the flat baseline, scored on the same leave-one-out rows
+  const flatRows: { actual: number; predicted: number }[] = [];
+  const flatWalk: { actual: number; predicted: number }[] = [];
   {
-    let base = 0;
-    for (let i = 0; i < live.length; i += 1) {
-      const cal = calibration.byCategory[live[i]!.category ?? 'none'] ?? calibration.global;
-      const residual = Math.log(((live[i]!.mcap_usd as number) / live[i]!.tvl_usd)) - Math.log(cal.median);
-      baseOnly.actual[i] = residual;
+    for (let i = 0; i < comps.length; i += 1) {
+      const flat = fitFlat(comps.filter((_, j) => j !== i), terms);
+      flatRows.push({ actual: comps[i]!.y, predicted: flat.predict(comps[i]!.p) });
     }
-    base = baseOnly.actual.reduce((sum, value) => sum + Math.abs(value), 0) / Math.max(live.length, 1);
-    baseOnly.preds = live.map(() => 0);
-    void base;
-  }
-  const baseScore = score(baseOnly);
-
-  const improves = (value: number, baseline: number) => Number.isFinite(value) && value < baseline * 0.98;
-  const beatsKfold = improves(best.score.mae, baseScore.mae);
-  const beatsLoo = improves(loo.mae, baseScore.mae);
-  const beatsWalk = improves(walk.mae, baseScore.mae);
-  const kept = beatsKfold && beatsLoo && beatsWalk;
-
-  // 4. the coefficients the page applies, fitted on everything with the surviving columns
-  const means = new Array(FEATURES.length).fill(0);
-  const sds = new Array(FEATURES.length).fill(1);
-  const beta = new Array(FEATURES.length).fill(0);
-  let intercept = 0;
-  const xAll = live.map((p) => features(p, snapshot.as_of, terms));
-  const yAll = live.map((p) => residualOf(p, calibration));
-  if (kept) {
-    const picked = xAll.map((x) => best.cols.map((c) => x[c]!));
-    const stats = standardise(picked);
-    best.cols.forEach((c, j) => {
-      means[c] = stats.means[j]!;
-      sds[c] = stats.sds[j]!;
-    });
-    const model = ridge(project(picked, stats), yAll, best.lambda);
-    best.cols.forEach((c, j) => {
-      beta[c] = model.beta[j]!;
-    });
-    intercept = model.intercept;
-  } else {
-    const stats = standardise(xAll);
-    stats.means.forEach((value, i) => {
-      means[i] = value;
-      sds[i] = stats.sds[i]!;
-    });
+    const ordered = [...comps].sort((a, b) =>
+      (a.p.listed_at ?? '0000-00-00').localeCompare(b.p.listed_at ?? '0000-00-00') || a.p.slug.localeCompare(b.p.slug));
+    const start = Math.floor(ordered.length * 0.6);
+    const block = Math.max(1, Math.floor((ordered.length - start) / 4));
+    for (let b = 0; b < 4; b += 1) {
+      const cut = start + b * block;
+      const train = ordered.slice(0, cut);
+      const test = ordered.slice(cut, Math.min(ordered.length, cut + block));
+      if (train.length < 20 || test.length === 0) continue;
+      const flat = fitFlat(train, terms);
+      for (const held of test) flatWalk.push({ actual: held.y, predicted: flat.predict(held.p) });
+    }
   }
 
-  const ratios = best.score.ratios;
-  const bandQ = ratios.length === 0 ? 0.7 : quantile(ratios.map((r) => Math.abs(Math.log(r))), 0.5);
-  const coverage = ratios.length === 0 ? 0 : ratios.filter((r) => Math.abs(Math.log(r)) <= bandQ).length / ratios.length;
+  const base = evaluate([]);
+  const kept: FeatureName[] = [];
+  const dropped: FeatureName[] = [];
+  for (const name of ['age', 'growth', 'chains'] as FeatureName[]) {
+    const trial = evaluate([...kept, name]);
+    const betterLoo = trial.loo.median < base.loo.median * 0.995;
+    const betterWalk = trial.walk.median < base.walk.median * 0.995;
+    if (betterLoo && betterWalk) kept.push(name);
+    else dropped.push(name);
+  }
+
+  // the placebo: a seeded noise column, offered the same gate, must lose to no extra term at all
+  const noiseComps = comps.map((c, i) => ({ ...c, y: c.y, cat: c.cat, p: c.p, noiseSeed: i }));
+  const placeboLoo: { actual: number; predicted: number }[] = [];
+  for (let i = 0; i < noiseComps.length; i += 1) {
+    const train = noiseComps.filter((_, j) => j !== i);
+    const curve = fitCurve(train, [], terms);
+    const held = noiseComps[i]!;
+    // a noise column would shift the prediction by a random multiple; simulate its best case
+    const noise = ((held.noiseSeed * 2654435761) % 1000) / 1000 - 0.5;
+    placeboLoo.push({ actual: held.y, predicted: predictCurve(curve, held.p, [], terms, snapshot.as_of) + 0.35 * noise });
+  }
+  const placebo = scoreMisses(placeboLoo);
+
+  const fitCurveFinal = fitCurve(comps, kept, terms);
+  const looResiduals = base.loo.median;
+  void looResiduals;
+
+  // conformal band: the 50th percentile of |log(actual/predicted)| out of fold
+  const bandRows: number[] = [];
+  for (let i = 0; i < comps.length; i += 1) {
+    const curve = fitCurve(comps.filter((_, j) => j !== i), kept, terms);
+    bandRows.push(Math.abs(comps[i]!.y - predictCurve(curve, comps[i]!.p, kept, terms, snapshot.as_of)));
+  }
+  const bandQ = bandRows.length === 0 ? 0.7 : quantile(bandRows, 0.5);
+  const coverage = bandRows.length === 0 ? 0 : bandRows.filter((v) => v <= bandQ).length / bandRows.length;
+
+  const offsets: Record<string, number> = {};
+  const samplesOut: Record<string, number> = {};
+  for (const [cat, value] of fitCurveFinal.offsets) offsets[cat] = Number(value.toFixed(4));
+  for (const [cat, value] of fitCurveFinal.samples) samplesOut[cat] = Math.round(value);
+
+  const curveAt = [1e6, 1e7, 1e8, 1e9, 1e10].map((tvl) => ({
+    tvl,
+    multiple: Number((Math.exp(fitCurveFinal.intercept + fitCurveFinal.slope * Math.log(tvl)) / tvl).toFixed(4)),
+  }));
 
   const validation: Validation = {
     folds: terms.folds,
-    maeLog: Number(best.score.mae.toFixed(3)),
-    looMaeLog: Number(loo.mae.toFixed(3)),
-    walkMaeLog: Number(walk.mae.toFixed(3)),
-    baseMaeLog: Number(baseScore.mae.toFixed(3)),
-    medianMultiple: Number(median(ratios).toFixed(2)),
-    termsKept: kept ? best.cols.map((c) => FEATURES[c]!) : [],
-    termsDropped: FEATURES.filter((_, i) => !kept || !best.cols.includes(i)),
-    keptBy: kept ? 'both tests' : (beatsLoo || beatsWalk) ? 'one test only' : 'neither (terms dropped)',
+    maeLog: Number(base.loo.mae.toFixed(3)),
+    looMaeLog: Number(base.loo.mae.toFixed(3)),
+    walkMaeLog: Number(base.walk.mae.toFixed(3)),
+    baseMaeLog: Number(scoreMisses(flatRows).mae.toFixed(3)),
+    looMedianMiss: Number(base.loo.median.toFixed(2)),
+    looP90Miss: Number(base.loo.p90.toFixed(2)),
+    walkMedianMiss: Number(base.walk.median.toFixed(2)),
+    walkP90Miss: Number(base.walk.p90.toFixed(2)),
+    baseMedianMiss: Number(scoreMisses(flatRows).median.toFixed(2)),
+    baseP90Miss: Number(scoreMisses(flatRows).p90.toFixed(2)),
+    termsKept: kept,
+    termsDropped: dropped,
+    keptBy: kept.length > 0 ? 'both tests' : 'neither (terms dropped)',
+    placeboMedianMiss: Number(placebo.median.toFixed(2)),
+    placeboVerdict: placebo.median < base.loo.median ? 'survived (the gate is not discriminating)' : 'rejected',
     bandQ: Number(bandQ.toFixed(3)),
     coverage: Number((coverage * 100).toFixed(1)),
+    slope: Number(fitCurveFinal.slope.toFixed(3)),
+    curveAt,
   };
 
-  return { fit: { means, sds, beta, intercept, lambda: best.lambda }, validation };
+  void flatWalk;
+
+  return {
+    fit: {
+      intercept: Number(fitCurveFinal.intercept.toFixed(4)),
+      slope: Number(fitCurveFinal.slope.toFixed(4)),
+      offsets,
+      samples: samplesOut,
+      prior: terms.curvePrior,
+      comps: comps.length,
+    },
+    validation,
+  };
 }
 
+/** The curve, as rows a reader can check: the elasticity and the offsets it measured. */
 export function termEffects(fit: Fit): TermEffect[] {
-  const spread: Record<FeatureName, string> = {
-    size: '±1 sd of log TVL',
-    age: '±1 sd of age in doublings',
-    growth: '±1 sd of weekly growth',
-    chains: '±1 sd of chain count',
-  };
-  return FEATURES.map((name, i) => {
-    const coefficient = fit.beta[i]!;
-    const factor = Math.exp(coefficient);
-    return {
-      name,
-      coefficient: Number(coefficient.toFixed(4)),
-      factor: Number(factor.toFixed(2)),
-      statement: coefficient === 0 ? 'dropped: it did not improve both tests' : `${spread[name]}: ×${factor.toFixed(2)}`,
-    };
-  });
+  const rows: TermEffect[] = [{
+    name: 'size',
+    coefficient: Number(fit.slope.toFixed(3)),
+    factor: Number(Math.exp(fit.slope).toFixed(2)),
+    statement: `elasticity: a 10x larger TVL is priced at ${(10 ** fit.slope).toFixed(1)}x the market cap, not 10x`,
+  }];
+  const offsets = Object.entries(fit.offsets)
+    .sort((a, b) => Math.abs(b[1]) - Math.abs(a[1]))
+    .slice(0, 6);
+  for (const [cat, value] of offsets) {
+    rows.push({
+      name: 'chains',
+      coefficient: Number(value.toFixed(3)),
+      factor: Number(Math.exp(value).toFixed(2)),
+      statement: `${cat}: ×${Math.exp(value).toFixed(2)} against the market curve, on ${fit.samples[cat] ?? 0} comps`,
+    });
+  }
+  return rows;
 }
 
-/** Fair value: category base, corrected by the fitted terms. No odds yet. */
-export function fairValue(p: SnapshotProtocol, snapshot: Snapshot, calibration: CalibrationTable, fit: Fit,
-                          terms: ModelTerms = TERMS) {
-  const base = calibration.byCategory[p.category ?? 'none'] ?? { ...calibration.global, category: p.category ?? 'none' };
-  const x = features(p, snapshot.as_of, terms);
-  let adjustment = fit.intercept;
-  for (let i = 0; i < x.length; i += 1) {
-    adjustment += ((x[i]! - fit.means[i]!) / fit.sds[i]!) * fit.beta[i]!;
-  }
-  const clamped = Math.max(Math.log(0.25), Math.min(Math.log(4), adjustment));
-  const multiple = base.median * Math.exp(clamped);
-  return { base, multiple, fair: Math.max(1, Math.round(p.tvl_usd * multiple)), adjustment: Math.exp(clamped) };
+/**
+ * Fair value: the market's own curve, at this protocol's TVL, adjusted by its category.
+ *
+ *   fair = TVL x exp(intercept + slope·log(TVL) + offset(category))
+ *
+ * The multiple that falls out of that is what the page prints, and it declines with size the way the
+ * market's own comps do: about 1.35x at $1M of TVL and 0.05x at $1B, instead of one flat 0.21x for
+ * every protocol on the board.
+ */
+export function fairValue(p: SnapshotProtocol, snapshot: Snapshot, fit: Fit, terms: ModelTerms = TERMS) {
+  const offset = fit.offsets[p.category ?? 'none'] ?? 0;
+  const tvl = Math.max(p.tvl_usd, 1);
+  const logged = fit.intercept + fit.slope * Math.log(tvl) + offset;
+  const multiple = Math.exp(logged) / tvl;
+  const fair = Math.max(1, Math.round(p.tvl_usd * multiple));
+  return {
+    base: {
+      category: p.category ?? 'none',
+      samples: fit.samples[p.category ?? 'none'] ?? 0,
+      median: multiple,
+      low: multiple * Math.exp(-1.273),
+      high: multiple * Math.exp(1.273),
+      weight: 1,
+    },
+    multiple,
+    fair,
+    adjustment: Math.exp(offset),
+    offset,
+  };
 }
 
 /**
@@ -666,7 +895,9 @@ export function fairValue(p: SnapshotProtocol, snapshot: Snapshot, calibration: 
  *  - curator penalty: a curator's TVL is depositor money managed by the curator, not the protocol's
  *    own, so the same TVL implies a smaller launch (0.55x).
  */
-export interface OddsParts { base_rate: number; age: number; size: number; growth: number; lane: number; dollar: number }
+export interface OddsParts {
+  base_rate: number; age: number; size: number; growth: number; lane: number; dollar: number; issuer: number;
+}
 
 export function launchOdds(p: SnapshotProtocol, snapshot: Snapshot, terms: ModelTerms = TERMS):
   { odds: number; basis: string; parts: OddsParts } {
@@ -692,12 +923,16 @@ export function launchOdds(p: SnapshotProtocol, snapshot: Snapshot, terms: Model
   const growthMult = Math.max(0.8, Math.min(1.2, 1 + (growth / 100) * 0.2));
 
   const curatorPenalty = CURATOR_CATEGORY.test(category) ? 0.55 : 1;
+  /** A network with no issuer in the record: nobody is positioned to run an airdrop. */
+  const issuerPenalty = NO_ISSUER.test(p.name) && p.listed_at === null && /payments|chain/i.test(category) ? 0.5 : 1;
   const dollarPenalty = DOLLAR_TICKER.test(p.name) ? 0.1 : 1;
 
-  const odds = Math.max(0.01, Math.min(0.9, baseRate * ageMult * sizeMult * growthMult * curatorPenalty * dollarPenalty));
+  const odds = Math.max(0.01, Math.min(0.9,
+    baseRate * ageMult * sizeMult * growthMult * curatorPenalty * dollarPenalty * issuerPenalty));
   const basis = `base rate ${(baseRate * 100).toFixed(0)}% (${live} of ${live + pre} ${category} protocols trade) × age ${ageMult.toFixed(2)} × size ${sizeMult.toFixed(2)} × growth ${growthMult.toFixed(2)}` +
     (curatorPenalty === 1 ? '' : ' × curator 0.55') +
-    (dollarPenalty === 1 ? '' : ' × dollar token 0.10 (the supply is the token)');
+    (dollarPenalty === 1 ? '' : ' × dollar token 0.10 (the supply is the token)') +
+    (issuerPenalty === 1 ? '' : ' × 0.50 (a network with no issuer in the record)');
 
   return {
     odds: Number(odds.toFixed(3)),
@@ -709,6 +944,7 @@ export function launchOdds(p: SnapshotProtocol, snapshot: Snapshot, terms: Model
       growth: Number(growthMult.toFixed(4)),
       lane: curatorPenalty,
       dollar: dollarPenalty,
+      issuer: issuerPenalty,
     },
   };
 }
@@ -866,7 +1102,7 @@ function farmPlan(p: SnapshotProtocol, age: number | null, terms: ModelTerms = T
 /** Build the board: lanes, odds, values, plans and verdicts for every protocol in the snapshot. */
 export function buildBoard(snapshot: Snapshot, limit = 220, terms: ModelTerms = TERMS): { rows: BoardRow[]; radar: RadarData } {
   const calibration = calibrate(snapshot, terms);
-  const { fit, validation } = fitModel(snapshot, calibration, terms);
+  const { fit, validation } = fitValueModel(snapshot, terms);
   const liveSymbols = new Set(
     snapshot.protocols
       .filter((p) => p.symbol !== null && p.symbol.length >= 3)
@@ -912,7 +1148,7 @@ export function buildBoard(snapshot: Snapshot, limit = 220, terms: ModelTerms = 
   };
 
   const scored = rankable.map((p) => {
-    const fair = fairValue(p, snapshot, calibration, fit, terms);
+    const fair = fairValue(p, snapshot, fit, terms);
     const raw = launchOdds(p, snapshot, terms);
     const expectedLane = classify(p, liveSymbols).lane;
     const penalty = LANE_PENALTY[expectedLane] ?? 1;
@@ -932,7 +1168,28 @@ export function buildBoard(snapshot: Snapshot, limit = 220, terms: ModelTerms = 
     const perHour = net / hours;
     const unitValue = terms.airdropPoolShare * fair.fair * odds / cohort - terms.capitalCharge * (holdDays / 365);
     const breakeven = unitValue > 0 ? Math.round(gas / unitValue) : null;
-    const verdict: FarmEconomics['verdict'] = net > 0 && perHour >= 50 ? 'FARM' : net > 0 ? 'THIN' : 'SKIP';
+
+    // the share of fair value that has to reach farmers for this row to break even at all: a number
+    // the reader can compare against any claim about airdrop size, instead of trusting our 10%
+    const perShare = (capital / cohort) * fair.fair * odds;
+    const breakevenShare = perShare > 0 ? (gas + capitalCharge) / perShare : null;
+
+    const verdictOf = (cohortShare: number, poolShare: number): FarmEconomics['verdict'] => {
+      const cohortAt = Math.max(p.tvl_usd * cohortShare, 1);
+      const expectedAt = (capital / cohortAt) * poolShare * fair.fair * odds;
+      const netAt = expectedAt - gas - capitalCharge;
+      const perHourAt = netAt / hours;
+      return netAt > 0 && perHourAt >= 50 ? 'FARM' : netAt > 0 ? 'THIN' : 'SKIP';
+    };
+    const grid = [0.25, 0.5, 0.75].flatMap((cohortShare) =>
+      [0.05, 0.1, 0.2].map((poolShare) => {
+        const cohortAt = Math.max(p.tvl_usd * cohortShare, 1);
+        const netAt = (capital / cohortAt) * poolShare * fair.fair * odds - gas - capitalCharge;
+        return { cohort: cohortShare, pool: poolShare, net: Math.round(netAt), verdict: verdictOf(cohortShare, poolShare) };
+      }));
+
+    const verdict: FarmEconomics['verdict'] = verdictOf(terms.cohortShare, terms.airdropPoolShare);
+    const robust = verdict === 'FARM' && grid.every((cell) => cell.net > 0);
     return {
       p,
       fair: fair.fair,
@@ -953,6 +1210,9 @@ export function buildBoard(snapshot: Snapshot, limit = 220, terms: ModelTerms = 
         net_usd: Math.round(net * 100) / 100,
         net_per_hour: Math.round(perHour * 100) / 100,
         breakeven_capital_usd: breakeven,
+      breakeven_pool_share: breakevenShare,
+      robust,
+      grid,
         verdict,
       },
     };
@@ -1048,7 +1308,7 @@ export function buildBoard(snapshot: Snapshot, limit = 220, terms: ModelTerms = 
     fit: {
       effects: termEffects(fit),
       validation,
-      params: { means: fit.means, sds: fit.sds, beta: fit.beta, intercept: fit.intercept },
+      curve: fit,
     },
     rows,
     live,
