@@ -46,13 +46,13 @@ const { rows, radar } = buildBoard(snapshot);
 
 // The page re-runs the model from dashboard/model.js. Load that same file here and check every row
 // against what the builder wrote: if the two disagree, the run fails rather than shipping a lie.
-// Evaluated rather than imported, because the file is a plain browser script (UMD) and this package
-// is ESM: a CommonJS require would refuse it, and a dynamic import would treat it as a module.
-const modelBox: { module: { exports: unknown } } = { module: { exports: {} } };
-new Function('module', 'globalThis', readFileSync(join(here, 'dashboard', 'model.js'), 'utf8'))(
-  modelBox.module, globalThis,
-);
-const shared = modelBox.module.exports as { recompute: (rows: unknown) => { ok: number; total: number } };
+const modelFile = join(here, 'dashboard', 'model.js');
+const modelSource = readFileSync(modelFile, 'utf8');
+const modelModule: NodeJS.Module = new (require('node:module').Module)(modelFile, module);
+modelModule.filename = modelFile;
+modelModule.paths = module.paths;
+modelModule._compile(modelSource, modelFile);
+const shared = modelModule.exports as { recompute: (rows: unknown) => { ok: number; total: number } };
 const rebuilt = shared.recompute(rows);
 if (rebuilt.ok !== rebuilt.total) {
   process.stderr.write(`token radar: the shared model reproduces only ${rebuilt.ok}/${rebuilt.total} rows\n`);
