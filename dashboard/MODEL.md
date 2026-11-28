@@ -46,8 +46,10 @@ Each category's median is shrunk toward the market median in proportion to how f
     base(category) = exp( w · log median(category) + (1 − w) · log median(market) )
 
 A category with four tokens keeps 29% of its own voice and 71% of the market's; one with thirty
-keeps 75%. The published range for a row is its category's own 25th–75th percentile, not a
-symmetric band around the model's answer: it is a claim about that category.
+keeps 75%. The published range for a row is its category's own 25th–75th percentile — a claim about
+that category, not a symmetric band around the model's answer. The exception is stated on the row:
+under four measured tokens a percentile is arithmetic on an anecdote, so the range falls back to the
+market's p25–p75 and the row says so.
 
 ## 3. The adjustment terms, fitted not chosen
 
@@ -100,7 +102,31 @@ last week did not arrive at a premium.
 - **This is not investment advice, and the ordering is not a signal.** It is a ranking of one
   quantity — what a token would be worth at the market's own multiple for that protocol's TVL.
 
-## 5. The farm plans
+## 5. What each row admits about itself
+
+Two fields exist so the board cannot pretend to more certainty than it has.
+
+**Confidence** combines the two things that decide whether a number means anything: how many tokens
+the category was measured on, and how far the fitted correction had to reach. A category of eight or
+more tokens with a correction inside ±1 nat is `high`; four or more inside ±1.6 nats is `medium`;
+anything thinner is `low`. Across the board that is 79 high, 25 medium and 94 low — the thin
+categories (one to three tokens) are most of the ranking, and the page says so rather than printing
+198 confident-looking numbers.
+
+**Risk notes** are generated from the row's own fields, not written by hand:
+
+- TVL that grew more than 100% in a week is flagged as hot money — a launch priced off it is priced
+  off a spike.
+- TVL that fell more than 40% in a week is flagged the other way: the multiple is measured against a
+  peak that has already gone.
+- A protocol tracked under 180 days, or with no start date at all (the age term then falls back to
+  the 420-day assumption), is flagged.
+- Four or more chains is flagged as surface area: more places to hold a position, and one bridge
+  outage strands it.
+- TVL over $1bn is flagged as a watched launch, where allocations are usually capped.
+- A category measured on two tokens or fewer is flagged as mostly the market's number.
+
+## 6. The farm plans
 
 Every row carries 7–9 steps, each with a cost in dollars and a duration in minutes. The costs are
 not invented per row: they come from a gas table keyed by the chain the protocol actually runs on,
@@ -122,7 +148,7 @@ resets the deposit's age and doubles the gas), and by what kind of protocol it i
 the issuer about the redemption queue, a lending plan asks which oracle the market reads and when it
 updates, a DEX plan asks whether the emissions are paid in the token the board is pricing.
 
-## 6. How to check any of this
+## 7. How to check any of this
 
     node main.ts --input ../input/snapshot.json
 

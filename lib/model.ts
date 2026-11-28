@@ -128,6 +128,9 @@ export interface Valuation {
   adjustment: number;
   growthPct: number;
   ageDays: number | null;
+  confidence: 'high' | 'medium' | 'low';
+  confidenceBasis: string;
+  riskNotes: string[];
 }
 
 export interface FarmStep {
@@ -153,6 +156,9 @@ export interface BoardRow {
   implied_high_usd: number;
   multiple_used: number;
   multiple_basis: string;
+  confidence: 'high' | 'medium' | 'low';
+  confidence_basis: string;
+  risk_notes: string[];
   farm_steps: FarmStep[];
   farm_cost_usd: number;
   farm_minutes: number;
@@ -520,17 +526,65 @@ export function value(protocol: SnapshotProtocol, snapshot: Snapshot, calibratio
   const multiple = base.median * Math.exp(clamped);
 
   const implied = Math.max(1, Math.round(protocol.tvl_usd * multiple));
-  const lowRatio = base.median > 0 ? base.low / base.median : 0.25;
-  const highRatio = base.median > 0 ? base.high / base.median : 4;
+
+  // A percentile of one or two samples is not a percentile: under four measured tokens the row's
+  // range is the market's own p25–p75, and the row says the band is the market's, not the category's.
+  const bandFromMarket = base.samples < 4;
+  const band = bandFromMarket ? calibration.global : base;
+  const lowRatio = band.median > 0 ? band.low / band.median : 0.25;
+  const highRatio = band.median > 0 ? band.high / band.median : 4;
+  const low = Math.min(implied, Math.max(1, Math.round(implied * Math.max(0.05, lowRatio))));
+  const high = Math.max(implied + 1, Math.round(implied * Math.max(1.05, highRatio)));
+
+  // How much weight to put on the number: how many tokens the category was measured on, and how far
+  // the fitted correction reached. A category of one and a correction past 1.5 nats is a guess
+  // dressed as a price, and the row says so.
+  const spread = Math.abs(clamped);
+  const confidence: 'high' | 'medium' | 'low' =
+    base.samples >= 8 && spread <= 1.0 ? 'high' : base.samples >= 4 && spread <= 1.6 ? 'medium' : 'low';
+  const confidenceBasis = base.samples === 0
+    ? 'no token in this category, so the market median was used'
+    : `${base.samples} token${base.samples === 1 ? '' : 's'} measured in this category, correction ${Math.exp(clamped).toFixed(2)}×`;
+
+  const age = ageDays(snapshot.as_of, protocol.listed_at);
+  const notes: string[] = [];
+  if (protocol.change_7d !== null && protocol.change_7d > 100) {
+    notes.push(`${Math.round(protocol.change_7d)}% of this TVL arrived in the last week: treat it as hot money until it stays a quarter`);
+  }
+  if (protocol.change_7d !== null && protocol.change_7d < -40) {
+    notes.push(`TVL fell ${Math.abs(Math.round(protocol.change_7d))}% in a week: a launch priced off yesterday's TVL would be priced off a peak`);
+  }
+  if (age === null) {
+    notes.push('no start date in the snapshot, so the age term used the 420-day assumption rather than a measured age');
+  } else if (age < 180) {
+    notes.push(`tracked for only ${age} days: too young to have survived a full market cycle`);
+  }
+  if (protocol.chains.length >= 4) {
+    notes.push(`runs on ${protocol.chains.length} chains: more surface to hold, and one bridge outage is a stranded position`);
+  }
+  if (protocol.tvl_usd > 1e9) {
+    notes.push(`at ${(protocol.tvl_usd / 1e9).toFixed(2)}bn TVL the position is large enough that any launch is watched: expect a capped allocation`);
+  }
+  if (base.samples <= 2) {
+    notes.push(`this category has ${base.samples} token${base.samples === 1 ? '' : 's'} to measure from, so the multiple is mostly the market's`);
+  }
+  if (notes.length === 0) {
+    notes.push('no flag from the snapshot: the row is inside the range where the model has been measured');
+  }
 
   return {
     implied,
-    low: Math.max(1, Math.round(implied * Math.max(0.05, lowRatio))),
-    high: Math.max(implied + 1, Math.round(implied * Math.max(1.05, highRatio))),
+    low,
+    high,
     calibration: base,
     adjustment: Number(Math.exp(clamped).toFixed(4)),
     growthPct: protocol.change_7d ?? 0,
-    ageDays: ageDays(snapshot.as_of, protocol.listed_at),
+    ageDays: age,
+    confidence,
+    confidenceBasis: bandFromMarket
+      ? `${confidenceBasis}; the range is the market's p25–p75, not this category's`
+      : confidenceBasis,
+    riskNotes: notes,
   };
 }
 
@@ -708,6 +762,9 @@ export function buildBoard(snapshot: Snapshot, limit = 220): { rows: BoardRow[];
       multiple_basis: entry.v.calibration.samples > 0
         ? `${entry.v.calibration.category} base ×${entry.v.calibration.median.toFixed(2)} on ${entry.v.calibration.samples} tokens, ×${entry.v.adjustment.toFixed(2)} fitted`
         : `market base ×${entry.v.calibration.median.toFixed(2)}, ×${entry.v.adjustment.toFixed(2)} fitted`,
+      confidence: entry.v.confidence,
+      confidence_basis: entry.v.confidenceBasis,
+      risk_notes: entry.v.riskNotes,
       farm_steps: steps,
       farm_cost_usd: steps.reduce((sum, s) => sum + s.cost_usd, 0),
       farm_minutes: steps.reduce((sum, s) => sum + s.minutes, 0),

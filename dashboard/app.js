@@ -416,7 +416,7 @@
       tr.appendChild(el('td', 'num', r.age_days === null ? 'unknown' : Math.round(r.age_days / 30) + ' mo'));
 
       var valueCell = el('td', 'num');
-      valueCell.title = 'range ' + usd(r.implied_low_usd) + ' – ' + usd(r.implied_high_usd) + ' (category p25–p75)';
+      valueCell.title = r.confidence + ' confidence · range ' + usd(r.implied_low_usd) + ' – ' + usd(r.implied_high_usd) + ' (category p25–p75)';
       valueCell.appendChild(el('span', 'value', usd(r.implied_value_usd)));
       tr.appendChild(valueCell);
 
@@ -472,6 +472,16 @@
     range.appendChild(el('td', 'num', usd(row.implied_low_usd) + ' – ' + usd(row.implied_high_usd)));
     wf.appendChild(range);
     drawer.appendChild(wf);
+
+    drawer.appendChild(el('h2', null, 'How much to trust the number'));
+    var conf = el('p', 'terms');
+    conf.innerHTML = '<span>' + row.confidence.toUpperCase() + '</span> · ' + row.confidence_basis +
+      ' · published range ' + usd(row.implied_low_usd) + ' – ' + usd(row.implied_high_usd) + '.';
+    drawer.appendChild(conf);
+    var notes = el('ul', 'steps');
+    (row.risk_notes || []).forEach(function (note) { notes.appendChild(el('li', null, note)); });
+    drawer.appendChild(notes);
+
 
     drawer.appendChild(el('h2', null, 'Farm plan · $' + row.farm_cost_usd + ' and ' + row.farm_minutes + ' min'));
     var list = el('ol', 'steps');
