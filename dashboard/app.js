@@ -56,6 +56,12 @@
 
   function num(n) { return n.toLocaleString('en-US'); }
 
+  /** Cost, then work, then lockup: the three things a farm actually costs. */
+  function costLabel(row) {
+    return money(row.farm_cost_usd) + ' · ' + (row.farm_minutes / 60).toFixed(1) + 'h' +
+      (row.hold_days ? ' · ' + row.hold_days + 'd' : '');
+  }
+
   function el(tag, cls, text) {
     var node = document.createElement(tag);
     if (cls) { node.className = cls; }
@@ -461,7 +467,7 @@
     var head = el('thead');
     var hr = el('tr');
     COLUMNS.forEach(function (c) {
-      var mark = state.sort === c.key ? (state.dir === 1 ? '  ↑' : '  ↓') : '';
+      var mark = state.sort === c.key && c.key !== 'rank' ? (state.dir === 1 ? '  ↑' : '  ↓') : '';
       var th = el('th', c.cls || '', c.label + mark);
       th.addEventListener('click', function () {
         if (state.sort === c.key) { state.dir = -state.dir; } else { state.sort = c.key; state.dir = c.cls === 'num' ? -1 : 1; }
@@ -509,8 +515,9 @@
       valueCell.appendChild(el('span', 'value', usd(r.implied_value_usd)));
       tr.appendChild(valueCell);
 
-      var costCell = el('td', 'num cost', money(r.farm_cost_usd) + ' · ' + (r.farm_minutes / 60).toFixed(1) + 'h');
-      costCell.title = '$' + r.farm_cost_usd.toFixed(2) + ' and ' + r.farm_minutes + ' minutes across ' + r.farm_steps.length + ' steps';
+      var costCell = el('td', 'num cost', costLabel(r));
+      costCell.title = '$' + r.farm_cost_usd.toFixed(2) + ', ' + r.farm_minutes + ' minutes of work and a ' +
+        r.hold_days + '-day hold across ' + r.farm_steps.length + ' steps';
       tr.appendChild(costCell);
       body.appendChild(tr);
     });
@@ -551,7 +558,7 @@
     var count = $('count');
     if (count) { count.textContent = num(rows.length) + ' traded of ' + num(D.live.length); }
 
-    var table = el('table', 'board-table');
+    var table = el('table', 'board-table traded-table');
     var head = el('thead');
     var hr = el('tr');
     [['name', 'Protocol'], ['category', 'Category'], ['tvl_usd', 'TVL'], ['mcap_usd', 'Market cap'], ['multiple', 'Multiple of TVL']]
@@ -607,6 +614,14 @@
     back.addEventListener('click', closeDetail);
     head.appendChild(back);
     drawer.appendChild(head);
+    var mini = el('p', 'terms drawer-mini');
+    var baseUsed = parseFloat((row.multiple_basis.match(/base ×([0-9.]+)/) || [0, '0'])[1]);
+    mini.innerHTML = 'Model: ' + (row.category || 'market') + ' base ×' + baseUsed.toFixed(2) +
+      ' → fitted terms ×' + (row.multiple_used / (baseUsed || 1)).toFixed(2) +
+      ' · 5-fold out-of-fold error ' + D.fit.report.maeLog.toFixed(2) + ' nats · ' +
+      D.fit.report.termsUsed.length + ' of 4 terms kept.';
+    drawer.appendChild(mini);
+
     drawer.appendChild(el('h2', null, 'Detail'));
     drawer.appendChild(el('h3', null, row.name));
     var sub = el('div', 'sub');
@@ -621,7 +636,8 @@
     grid.appendChild(colB);
     drawer.appendChild(grid);
 
-    colA.appendChild(el('h2', null, 'Farm plan · ' + money(row.farm_cost_usd) + ' and ' + row.farm_minutes + ' min of work'));
+    colA.appendChild(el('h2', null, 'Farm plan · ' + money(row.farm_cost_usd) + ' · ' + row.farm_minutes +
+      ' min of work · ' + row.hold_days + '-day hold'));
     var list = el('ol', 'steps');
     row.farm_steps.forEach(function (s) {
       var li = el('li', null, s.step);

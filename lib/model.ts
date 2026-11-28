@@ -166,6 +166,8 @@ export interface BoardRow {
   farm_steps: FarmStep[];
   farm_cost_usd: number;
   farm_minutes: number;
+  /** The longest hold the plan requires, in days: work and lockup are different costs. */
+  hold_days: number;
 }
 
 export interface LiveRow {
@@ -867,6 +869,7 @@ function farmPlan(p: SnapshotProtocol, age: number | null): FarmStep[] {
     minutes: 10,
   });
 
+  for (const step of steps) step.cost_usd = Math.round(step.cost_usd * 100) / 100;
   return steps;
 }
 
@@ -907,8 +910,9 @@ export function buildBoard(snapshot: Snapshot, limit = 220): { rows: BoardRow[];
       confidence_basis: entry.v.confidenceBasis,
       risk_notes: entry.v.riskNotes,
       farm_steps: steps,
-      farm_cost_usd: steps.reduce((sum, s) => sum + s.cost_usd, 0),
+      farm_cost_usd: Math.round(steps.reduce((sum, s) => sum + s.cost_usd, 0) * 100) / 100,
       farm_minutes: steps.reduce((sum, s) => sum + s.minutes, 0),
+      hold_days: steps.reduce((most, s) => Math.max(most, s.wait_days ?? 0), 0),
     };
   });
 

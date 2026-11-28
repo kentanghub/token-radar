@@ -30,7 +30,8 @@ table to the 144 protocols whose token already trades, with their market cap and
 market actually pays. It is the same data the calibration is measured from, shown as a sortable list
 rather than quoted as a statistic, so a reader can check the model against its own yardstick.
 
-758 protocols in, 342 record no token, 198 survive the refusal test and are ranked.
+758 protocols in, 342 record no token, 196 survive the refusal test and are ranked — 40 of them
+named by the watchlist, the rest below the floor.
 
 ## 2. The base multiple, measured per category
 
@@ -136,7 +137,7 @@ the category was measured on, and how far the fitted correction had to reach. A 
 more tokens with a correction inside ±1 nat is `high`; four or more inside ±1.6 nats is `medium`;
 anything thinner is `low`. Across the board that is 79 high, 25 medium and 94 low — nearly half the
 ranking sits in categories measured on three tokens or fewer, and the page says so rather than
-printing 198 confident-looking numbers.
+printing 196 confident-looking numbers.
 
 **Risk notes** are generated from the row's own fields, not written by hand:
 

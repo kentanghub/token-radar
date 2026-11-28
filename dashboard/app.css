@@ -154,7 +154,7 @@ html, body {
 }
 
 .cal .cat { color: var(--ink); font-size: 11px; }
-.cal .n { color: var(--ink-3); font-size: 9.5px; }
+.cal .n { color: var(--ink-3); font-size: 10.5px; }
 .cal .x {
   font-family: var(--mono);
   font-size: 11px;
@@ -165,7 +165,7 @@ html, body {
 .cal .bar { grid-column: 1 / -1; height: 3px; background: var(--rule-2); position: relative; }
 .cal .bar i { position: absolute; inset: 0 auto 0 0; background: var(--amber); opacity: .8; }
 
-.terms { margin: 0 0 10px; font-size: 10.5px; color: var(--ink-2); }
+.terms { margin: 0 0 10px; font-size: 11px; color: var(--ink-2); }
 .terms span { font-family: var(--mono); color: var(--ink); }
 
 /* ---------- controls ---------- */
@@ -356,7 +356,7 @@ table.board-table {
 .scatter { margin: 2px 0 10px; }
 .scatter svg { display: block; background: #fff; border: 1px solid var(--rule); }
 .scatter-cap {
-  font-size: 9.5px;
+  font-size: 10.5px;
   color: var(--ink-3);
   line-height: 1.45;
   margin-top: 4px;
@@ -409,16 +409,37 @@ table.board-table {
 .conf-low { background: #b9b2a3; }
 
 /* With a row open the rail steps aside: the table keeps its full width instead of truncating. */
-.shell.with-drawer { grid-template-columns: 0 minmax(0, 1fr) 344px; }
+.shell.with-drawer { grid-template-columns: minmax(0, 1fr) 344px; }
 .shell.with-drawer .rail { display: none; }
 
 .drawer-head { margin-bottom: 10px; }
 .back { font-size: 11px; padding: 4px 9px; }
 
 /* The drawer is two columns: the plan beside the numbers, so neither is buried. */
-.shell.with-drawer { grid-template-columns: 0 minmax(0, 1fr) 560px; }
+.shell.with-drawer { grid-template-columns: minmax(0, 1fr) 560px; }
 .drawer-grid { display: grid; grid-template-columns: 1.3fr 1fr; gap: 16px; align-items: start; }
 .drawer-grid .steps { font-size: 10.8px; line-height: 1.35; padding-left: 14px; }
 .drawer-grid .steps li { margin-bottom: 6px; }
 .drawer-grid .steps .meta { font-size: 9px; }
 @media (max-width: 1180px) { .drawer-grid { grid-template-columns: 1fr; } }
+
+/* The traded table has five columns, not eight: give it its own widths so names are not
+   clipped by the pre-token table's column rules. */
+.traded-table th:nth-child(1), .traded-table td:nth-child(1) { width: 38%; }
+.traded-table th:nth-child(2), .traded-table td:nth-child(2) { width: 22%; }
+.traded-table th:nth-child(3), .traded-table td:nth-child(3) { width: 13%; }
+.traded-table th:nth-child(4), .traded-table td:nth-child(4) { width: 13%; }
+.traded-table th:nth-child(5), .traded-table td:nth-child(5) { width: 14%; }
+.traded-table td { white-space: nowrap; }
+
+/* With a row open, three columns step aside rather than being squeezed: the name, the value and
+   the plan are what a reader is comparing while the drawer is up. */
+.shell.with-drawer .board-table th:nth-child(3), .shell.with-drawer .board-table td:nth-child(3),
+.shell.with-drawer .board-table th:nth-child(5), .shell.with-drawer .board-table td:nth-child(5),
+.shell.with-drawer .board-table th:nth-child(6), .shell.with-drawer .board-table td:nth-child(6) { display: none; }
+.shell.with-drawer .board-table th:nth-child(2), .shell.with-drawer .board-table td:nth-child(2) { width: 34%; }
+.shell.with-drawer .board-table th:nth-child(4), .shell.with-drawer .board-table td:nth-child(4) { width: 14%; }
+.shell.with-drawer .board-table th:nth-child(7), .shell.with-drawer .board-table td:nth-child(7) { width: 20%; }
+.shell.with-drawer .board-table th:nth-child(8), .shell.with-drawer .board-table td:nth-child(8) { width: 27%; }
+
+.drawer-mini { font-size: 10.5px; color: var(--ink-2); margin: 0 0 8px; }
