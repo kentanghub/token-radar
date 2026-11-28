@@ -508,7 +508,14 @@
     var dot = el('i', 'conf conf-' + r.confidence);
     valueCell.appendChild(dot);
     valueCell.appendChild(el('span', 'value', usd(r.implied_value_usd)));
-    valueCell.appendChild(el('span', 'range', usd(r.implied_low_usd) + ' – ' + usd(r.implied_high_usd)));
+    var band = el('span', 'band');
+    var lo = Math.log(Math.max(r.implied_low_usd, 1)), hi = Math.log(Math.max(r.implied_high_usd, 1));
+    var mid = Math.log(Math.max(r.implied_value_usd, 1));
+    var span = Math.max(hi - lo, 0.0001);
+    var mark = el('i');
+    mark.style.left = Math.max(0, Math.min(100, ((mid - lo) / span) * 100)) + '%';
+    band.appendChild(mark);
+    valueCell.appendChild(band);
     tr.appendChild(valueCell);
     var verdictCell = el('td', 'num');
     var eco = economicsOf(r, state.capital);
@@ -517,6 +524,9 @@
     r.hold_days + '-day hold' + (eco.breakeven ? ' · positive from ' + usd(eco.breakeven) : '') +
     ' · gas ' + money(eco.gas) + ', capital charge ' + money(eco.charge);
     verdictCell.appendChild(tag);
+    var signed = function (v) { return (v < 0 ? '\u2212' : '+') + money(Math.abs(v)); };
+    verdictCell.appendChild(el('span', 'per-hour ' + (eco.perHour > 0 ? 'pos' : 'neg'),
+      signed(eco.net) + ' net · ' + signed(eco.perHour) + '/h'));
     tr.appendChild(verdictCell);
     body.appendChild(tr);
   });
