@@ -312,7 +312,7 @@ table.board-table {
 
 .drawer {
   border-left: 1px solid var(--rule);
-  padding: 16px 20px 30px 18px;
+  padding: 10px 20px 24px 18px;
   background: #fff;
   position: sticky;
   top: 0;
@@ -327,7 +327,7 @@ table.board-table {
   line-height: 1.12;
 }
 
-.drawer .sub { color: var(--ink-3); font-size: 10.5px; font-family: var(--mono); margin-bottom: 14px; }
+.drawer .sub { color: var(--ink-3); font-size: 10.5px; font-family: var(--mono); margin-bottom: 10px; }
 
 .waterfall { width: 100%; border-collapse: collapse; font-size: 11.5px; margin-bottom: 16px; }
 .waterfall td { padding: 5px 0; border-bottom: 1px dotted var(--rule); }
@@ -383,13 +383,13 @@ table.board-table {
    The percentages sum to 100: a fixed pixel width on top of them would overflow the table by
    exactly that many pixels, which is what clipped the last column. */
 .board-table th:nth-child(1), .board-table td:nth-child(1) { width: 5%; }
-.board-table th:nth-child(2), .board-table td:nth-child(2) { width: 22%; }
-.board-table th:nth-child(3), .board-table td:nth-child(3) { width: 22%; }
+.board-table th:nth-child(2), .board-table td:nth-child(2) { width: 21%; }
+.board-table th:nth-child(3), .board-table td:nth-child(3) { width: 21%; }
 .board-table th:nth-child(4), .board-table td:nth-child(4) { width: 9.5%; }
 .board-table th:nth-child(5), .board-table td:nth-child(5) { width: 8%; }
 .board-table th:nth-child(6), .board-table td:nth-child(6) { width: 9.5%; }
 .board-table th:nth-child(7), .board-table td:nth-child(7) { width: 11%; }
-.board-table th:nth-child(8), .board-table td:nth-child(8) { width: 13%; }
+.board-table th:nth-child(8), .board-table td:nth-child(8) { width: 15%; }
 .board-table td { padding: 7px 6px; }
 .board-table thead th { padding: 7px 6px; }
 
@@ -412,7 +412,7 @@ table.board-table {
 .shell.with-drawer { grid-template-columns: minmax(0, 1fr) 344px; }
 .shell.with-drawer .rail { display: none; }
 
-.drawer-head { margin-bottom: 10px; }
+.drawer-head { margin-bottom: 6px; }
 .back { font-size: 11px; padding: 4px 9px; }
 
 /* The drawer is two columns: the plan beside the numbers, so neither is buried. */
@@ -437,9 +437,44 @@ table.board-table {
 .shell.with-drawer .board-table th:nth-child(3), .shell.with-drawer .board-table td:nth-child(3),
 .shell.with-drawer .board-table th:nth-child(5), .shell.with-drawer .board-table td:nth-child(5),
 .shell.with-drawer .board-table th:nth-child(6), .shell.with-drawer .board-table td:nth-child(6) { display: none; }
-.shell.with-drawer .board-table th:nth-child(2), .shell.with-drawer .board-table td:nth-child(2) { width: 34%; }
+.shell.with-drawer .board-table th:nth-child(2), .shell.with-drawer .board-table td:nth-child(2) { width: 30%; }
 .shell.with-drawer .board-table th:nth-child(4), .shell.with-drawer .board-table td:nth-child(4) { width: 14%; }
 .shell.with-drawer .board-table th:nth-child(7), .shell.with-drawer .board-table td:nth-child(7) { width: 20%; }
-.shell.with-drawer .board-table th:nth-child(8), .shell.with-drawer .board-table td:nth-child(8) { width: 27%; }
+.shell.with-drawer .board-table th:nth-child(8), .shell.with-drawer .board-table td:nth-child(8) { width: 31%; }
 
 .drawer-mini { font-size: 10.5px; color: var(--ink-2); margin: 0 0 8px; }
+
+.legend {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 10.5px;
+  color: var(--ink-3);
+  margin-left: 6px;
+}
+.legend .conf { width: 6px; height: 6px; margin-left: 6px; vertical-align: 0; }
+
+/* The back button stays put while a long plan scrolls. */
+.drawer-head {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  background: #fff;
+  padding: 2px 0 8px;
+}
+
+/* the collapsed-column state needs width rules on the cells too, or headers and data drift apart */
+.shell.with-drawer .board-table td:nth-child(1) { width: 5%; }
+
+.meta-inline {
+  font-family: var(--mono);
+  font-size: 8.8px;
+  color: #fff;
+  background: var(--amber);
+  padding: 1px 4px;
+  border-radius: 2px;
+  white-space: nowrap;
+  margin-right: 2px;
+  vertical-align: 1px;
+}
+.drawer-grid .steps { font-size: 10.4px; line-height: 1.32; }

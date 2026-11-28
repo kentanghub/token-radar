@@ -19,8 +19,8 @@
     category: 'all',
     chain: 'all',
     watchOnly: false,
-    sort: 'rank',
-    dir: 1,
+    sort: 'implied_value_usd',
+    dir: -1,
     slug: null,
     view: 'pretoken'
   };
@@ -49,7 +49,7 @@
     if (n === null || n === undefined || !isFinite(n)) { return 'n/a'; }
     if (Math.abs(n) >= 1000) { return usd(n); }
     // cents matter on a $2.95 gas bill and are noise on a $154 one
-    if (Math.abs(n) >= 100) { return '$' + Math.round(n); }
+    if (Math.abs(n) >= 10) { return '$' + Math.round(n); }
     var digits = Math.abs(n - Math.round(n)) > 0.004 ? 2 : 0;
     return '$' + n.toFixed(digits);
   }
@@ -58,7 +58,8 @@
 
   /** Cost, then work, then lockup: the three things a farm actually costs. */
   function costLabel(row) {
-    return money(row.farm_cost_usd) + ' · ' + (row.farm_minutes / 60).toFixed(1) + 'h' +
+    // same integers in the table and the drawer, in the shortest form that stays exact
+    return money(row.farm_cost_usd) + ' · ' + row.farm_minutes + 'm' +
       (row.hold_days ? ' · ' + row.hold_days + 'd' : '');
   }
 
@@ -293,6 +294,10 @@
     });
     box.appendChild(reset);
 
+    var legend = el('div', 'legend');
+    legend.innerHTML = '<i class="conf conf-high"></i>high <i class="conf conf-medium"></i>medium <i class="conf conf-low"></i>low confidence';
+    box.appendChild(legend);
+
     var count = el('div', 'count');
     count.id = 'count';
     box.appendChild(count);
@@ -467,7 +472,7 @@
     var head = el('thead');
     var hr = el('tr');
     COLUMNS.forEach(function (c) {
-      var mark = state.sort === c.key && c.key !== 'rank' ? (state.dir === 1 ? '  ↑' : '  ↓') : '';
+      var mark = state.sort === c.key ? (state.dir === 1 ? ' ▲' : ' ▼') : '';
       var th = el('th', c.cls || '', c.label + mark);
       th.addEventListener('click', function () {
         if (state.sort === c.key) { state.dir = -state.dir; } else { state.sort = c.key; state.dir = c.cls === 'num' ? -1 : 1; }
@@ -505,7 +510,15 @@
       } else { d7.textContent = '—'; }
       tr.appendChild(d7);
 
-      tr.appendChild(el('td', 'num', r.age_days === null ? 'unknown' : Math.round(r.age_days / 30) + ' mo'));
+      var ageCell = el('td', 'num');
+      if (r.age_days === null) {
+        var unknown = el('span', 'tag early', 'no start date');
+        unknown.title = 'the snapshot carries no listed_at for this protocol, so the age term used the model’s 420-day baseline';
+        ageCell.appendChild(unknown);
+      } else {
+        ageCell.textContent = Math.round(r.age_days / 30) + ' mo';
+      }
+      tr.appendChild(ageCell);
 
       var valueCell = el('td', 'num');
       valueCell.title = r.confidence + ' confidence · range ' + usd(r.implied_low_usd) + ' – ' + usd(r.implied_high_usd) + ' (category p25–p75)';
@@ -622,7 +635,6 @@
       D.fit.report.termsUsed.length + ' of 4 terms kept.';
     drawer.appendChild(mini);
 
-    drawer.appendChild(el('h2', null, 'Detail'));
     drawer.appendChild(el('h3', null, row.name));
     var sub = el('div', 'sub');
     sub.textContent = row.slug + ' · ' + (row.category || 'no category') + ' · ' + row.chains.slice(0, 3).join(', ') +
@@ -640,10 +652,11 @@
       ' min of work · ' + row.hold_days + '-day hold'));
     var list = el('ol', 'steps');
     row.farm_steps.forEach(function (s) {
-      var li = el('li', null, s.step);
-      var meta = money(s.cost_usd) + ' · ' + (s.minutes > 0 ? s.minutes + ' min of work' : 'no transaction');
-      if (s.wait_days) { meta += ' · then wait ' + s.wait_days + ' days'; }
-      li.appendChild(el('div', 'meta', meta));
+      var li = el('li');
+      var meta = money(s.cost_usd) + ' · ' + (s.minutes > 0 ? s.minutes + ' min' : 'no tx');
+      if (s.wait_days) { meta += ' · wait ' + s.wait_days + 'd'; }
+      li.appendChild(el('span', 'meta-inline', meta));
+      li.appendChild(document.createTextNode(' ' + s.step));
       list.appendChild(li);
     });
     colA.appendChild(list);

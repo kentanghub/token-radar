@@ -742,15 +742,29 @@ function farmPlan(p: SnapshotProtocol, age: number | null): FarmStep[] {
   const tvl = p.tvl_usd;
   const size = tvl >= 5e8 ? 'large' : tvl >= 1.5e8 ? 'mid' : 'small';
   const category = (p.category ?? '').toLowerCase();
+  const sizeLabel = tvl >= 1e9 ? '$' + (tvl / 1e9).toFixed(2) + 'bn' : '$' + Math.round(tvl / 1e6) + 'm';
+  const holdDays = age !== null && age > 540 ? 60 : 90;
+  const repeatDays = age !== null && age > 540 ? 90 : 60;
   const steps: FarmStep[] = [];
 
-  // Where the position is actually opened. A curator or an allocator does not run a deposit app: its
-  // vaults live inside a host lending market, and a plan that sends the reader to a non-existent
-  // interface is worse than no plan.
+  // The plan runs in the order a reader would actually do it: decide, vet, size, deposit, hold,
+  // repeat, then claim. Every step below is pushed in that order — an earlier version pushed the
+  // vetting and sizing after the deposits, which reads as instructions written by someone who has
+  // never done it.
+
+  // 1. decide where
+  if (p.chains.length >= 3) {
+    steps.push({
+      step: `Pick one chain to farm on first: ${p.name} runs on ${p.chains.slice(0, 3).join(', ')}, and bridging a position to a second one costs gas twice and resets the deposit's age`,
+      cost_usd: 0,
+      minutes: 15,
+    });
+  }
+
+  // 2. how this particular protocol is entered — a curator is not a venue
   const entry = (() => {
     if (category.includes('curator') || category.includes('allocator') || category.includes('liquidity manager')) {
-      return `${p.name} is a curator, not a venue: its vaults sit inside a host lending market, so join the vault it ` +
-        `manages from the vault page the curator lists, on ${chain}, with a fresh wallet that holds no history of farming other launches`;
+      return `${p.name} is a curator, not a venue: its vaults sit inside a host lending market, so the position is opened from the vault page the curator lists, on ${chain}, with a fresh wallet that holds no history of farming other launches`;
     }
     if (category.includes('cdp') || category.includes('stablecoin')) {
       return `Open ${p.name}'s own mint or vault interface on ${chain} with a fresh wallet that holds no history of farming other launches`;
@@ -763,12 +777,50 @@ function farmPlan(p: SnapshotProtocol, age: number | null): FarmStep[] {
     }
     return `Open ${p.name}'s own app on ${chain} and connect a fresh wallet that holds no history of farming other launches`;
   })();
+  steps.push({ step: entry, cost_usd: 0, minutes: 10 });
+
+  // 3. vet the position before money moves
+  if (category.includes('curator') || category.includes('allocator')) {
+    steps.push({
+      step: `Read the vault contract on ${chain} before depositing: it is an ERC-4626 vault, so the whole position is approve(asset, vault, amount) then deposit(assets, receiver) — and the shares you receive are what any launch snapshot reads`,
+      cost_usd: 0,
+      minutes: 20,
+    });
+  } else if (category.includes('rwa')) {
+    steps.push({
+      step: `Check the issuer's transfer restrictions for your jurisdiction before depositing, and how long redemption takes: an RWA position that cannot be redeemed before the snapshot is not a farm`,
+      cost_usd: 0,
+      minutes: 30,
+    });
+  } else if (category.includes('lending')) {
+    steps.push({
+      step: `Check which oracle the market reads and when it updates before supplying: a stale feed is the usual way a supply-only position still ends up liquidated`,
+      cost_usd: 0,
+      minutes: 15,
+    });
+  } else if (category.includes('dex') || category.includes('yield')) {
+    steps.push({
+      step: `Read the emissions schedule before sizing the position: a pool paying its own token is paying with the thing this board is pricing`,
+      cost_usd: 0,
+      minutes: 15,
+    });
+  }
+
+  // 4. size it against the protocol's own liquidity, not against a round number
   steps.push({
-    step: entry,
-    cost_usd: gas.approve,
+    step: `Size the position against ${p.name}'s own liquidity: a $5,000 deposit is ${(5000 / Math.max(tvl, 1) * 100).toFixed(4)}% of its ${sizeLabel} TVL, far below any concentration cap — scale from there`,
+    cost_usd: 0,
     minutes: 10,
   });
 
+  // 5. know the exit before entering
+  steps.push({
+    step: `Budget the exit before entering: leaving on ${chain} costs about $${gas.exit}, and a claim page that arrives during a fee spike is the usual reason a farm's profit disappears`,
+    cost_usd: gas.exit,
+    minutes: 5,
+  });
+
+  // 6. the deposit itself
   if (size === 'large') {
     steps.push({
       step: `Deposit into the largest ${p.name} vault on ${chain} in two tranches a week apart, so the deposit is not read as one opportunistic lump (~$${gas.enter} of ${chain} gas each time)`,
@@ -783,24 +835,11 @@ function farmPlan(p: SnapshotProtocol, age: number | null): FarmStep[] {
     });
   }
 
-  const holdDays = age !== null && age > 540 ? 60 : 90;
-  steps.push({
-    step: `Keep the position open at least ${holdDays} days; unstaking inside a month is the pattern most launch filters drop, and the hold itself needs no transaction`,
-    cost_usd: 0,
-    minutes: 0,
-    wait_days: holdDays,
-  });
-
-  if (category.includes('risk') || category.includes('allocator')) {
+  // 7. the operational rule that keeps the position alive
+  if (category.includes('prediction')) {
     steps.push({
-      step: `Read the vault contract on ${chain} before depositing: it is an ERC-4626 vault, so the whole position is approve(asset, vault, amount) then deposit(assets, receiver) — and the shares you receive are what any launch snapshot reads`,
-      cost_usd: 0,
-      minutes: 20,
-    });
-  } else if (category.includes('rwa')) {
-    steps.push({
-      step: `Check the issuer's transfer restrictions for your jurisdiction before depositing: an RWA position that cannot be redeemed is not a farm`,
-      cost_usd: 0,
+      step: `Trade a few small positions rather than one large one, and leave them settled through a full resolution cycle (~$${Math.max(gas.enter, 0.5)} of ${chain} gas a trade)`,
+      cost_usd: Math.max(gas.enter, 0.5),
       minutes: 30,
     });
   } else if (category.includes('lending')) {
@@ -809,13 +848,7 @@ function farmPlan(p: SnapshotProtocol, age: number | null): FarmStep[] {
       cost_usd: 0,
       minutes: 15,
     });
-  } else if (category.includes('prediction')) {
-    steps.push({
-      step: `Trade a few small positions rather than one large one, and leave them settled through a full resolution cycle (~$${Math.max(gas.enter, 0.5)} of ${chain} gas a trade)`,
-      cost_usd: Math.max(gas.enter, 0.5),
-      minutes: 30,
-    });
-  } else {
+  } else if (!category.includes('curator') && !category.includes('allocator') && !category.includes('rwa')) {
     steps.push({
       step: `Provide liquidity only if the pool's fee APR covers the ${chain} gas of entering and leaving (~$${gas.enter + gas.exit}); otherwise supply single-sided`,
       cost_usd: gas.enter + gas.exit,
@@ -823,46 +856,21 @@ function farmPlan(p: SnapshotProtocol, age: number | null): FarmStep[] {
     });
   }
 
+  // 8. the hold, then 9. the repeat, both measured in days rather than minutes
   steps.push({
-    step: `Record the deposit transaction hash and the date, then repeat the deposit once more after ${age !== null && age > 540 ? 'three' : 'two'} months so the wallet shows a pattern rather than a single visit`,
+    step: `Keep the position open at least ${holdDays} days; unstaking inside a month is the pattern most launch filters drop, and the hold itself needs no transaction`,
+    cost_usd: 0,
+    minutes: 0,
+    wait_days: holdDays,
+  });
+  steps.push({
+    step: `After that, repeat the deposit once more and record both transaction hashes with their dates, so the wallet shows a pattern rather than a single visit`,
     cost_usd: gas.enter,
     minutes: 20,
-    wait_days: age !== null && age > 540 ? 90 : 60,
+    wait_days: repeatDays,
   });
 
-  if (p.chains.length >= 3) {
-    steps.push({
-      step: `Pick one chain to farm on first: this protocol runs on ${p.chains.slice(0, 3).join(', ')}, and bridging a position to a second one costs gas twice and resets the deposit's age`,
-      cost_usd: 0,
-      minutes: 15,
-    });
-  }
-
-  if (category.includes('rwa')) {
-    steps.push({
-      step: `Ask the issuer how long redemption takes and whether the queue is currently gated: an RWA farm is only worth its points if the principal can leave before the snapshot`,
-      cost_usd: 0,
-      minutes: 20,
-    });
-  } else if (category.includes('dex') || category.includes('yield')) {
-    steps.push({
-      step: `Read the emissions schedule before sizing the position: a pool paying its own token is paying with the thing this board is pricing`,
-      cost_usd: 0,
-      minutes: 15,
-    });
-  } else if (category.includes('lending')) {
-    steps.push({
-      step: `Check which oracle the market reads and when it updates: a stale feed is the usual way a supply-only position still ends up liquidated`,
-      cost_usd: 0,
-      minutes: 15,
-    });
-  }
-
-  steps.push({
-    step: `Budget the exit before entering: leaving on ${chain} costs about $${gas.exit}, and a claim page that arrives during a fee spike is the usual reason a farm's profit disappears`,
-    cost_usd: gas.exit,
-    minutes: 5,
-  });
+  // 10. claim before withdrawing
   steps.push({
     step: `Before withdrawing, check whether the vault's own contract exposes a claim() or points() function: several curators accrue credit onchain rather than through a claim page, and a withdrawal that closes the position can forfeit it`,
     cost_usd: Math.round(gas.exit * 0.4 * 100) / 100,
