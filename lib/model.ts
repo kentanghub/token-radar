@@ -109,6 +109,8 @@ export interface FitReport {
   coverage: number;
   medianRatio: number;
   termsKept: boolean;
+  termsUsed: FeatureName[];
+  termsDropped: FeatureName[];
 }
 
 /** One coefficient, stated the way a reader can check it. */
@@ -389,11 +391,21 @@ function predict(row: number[], fit: Fit): number {
 }
 
 /**
- * Fit the adjustment terms on the live tokens, holding every fifth one out.
+ * Fit the adjustment terms on the live tokens, choosing both the penalty and the terms by 5-fold
+ * cross validation.
  *
  * The residual is a token's own log multiple minus its category's log base, so the base multiple
- * keeps its meaning and the coefficients describe only the correction. The reported error comes
- * from the holdout: terms fitted without those rows, then used to price them.
+ * keeps its meaning and the coefficients describe only the correction. Three things are decided out
+ * of fold, never on the data being fitted:
+ *
+ *  - λ, over the grid 1, 4, 16, 64, 256;
+ *  - which terms survive: starting from all four, a term is dropped when removing it improves the
+ *    out-of-fold error by more than 1%, and the search repeats until nothing improves;
+ *  - whether the terms are worth having at all: if the surviving fit does not beat the base-only
+ *    model by 2%, every coefficient is set to zero and the page says the terms were dropped.
+ *
+ * A term that survives with a coefficient near zero is still a term that earned its place; a term
+ * that is dropped is reported as dropped rather than shown as a multiplier of 1.00 and glossed over.
  */
 export function fitAdjustments(snapshot: Snapshot, calibration: CalibrationTable, terms: ModelTerms = TERMS):
   { fit: Fit; report: FitReport } {
@@ -413,11 +425,11 @@ export function fitAdjustments(snapshot: Snapshot, calibration: CalibrationTable
 
   const folds = Math.max(2, terms.holdoutEvery);
   const y = rows.map((r) => r.residual);
-  const stats = standardise(rows.map((r) => r.x));
-  const X = project(rows.map((r) => r.x), stats);
+  const allColumns = FEATURES.map((_, i) => i);
+  const grid = [1, 4, 16, 64, 256];
 
-  /** Out-of-fold predictions: fold f prices the rows it never saw, with its own standardisation. */
-  const outOfFold = (lambda: number): number[] => {
+  /** Out-of-fold predictions over a chosen set of columns: fold f prices the rows it never saw. */
+  const outOfFold = (lambda: number, columns: number[]): number[] => {
     const preds = new Array<number>(rows.length).fill(Number.NaN);
     for (let f = 0; f < folds; f += 1) {
       const train: number[] = [];
@@ -426,9 +438,10 @@ export function fitAdjustments(snapshot: Snapshot, calibration: CalibrationTable
         (i % folds === f ? test : train).push(i);
       }
       if (test.length === 0 || train.length < 12) continue;
-      const foldStats = standardise(train.map((i) => rows[i]!.x));
-      const foldFit = ridge(project(train.map((i) => rows[i]!.x), foldStats), train.map((i) => y[i]!), lambda);
-      const testX = project(test.map((i) => rows[i]!.x), foldStats);
+      const pick = (indices: number[]) => indices.map((i) => columns.map((c) => rows[i]!.x[c]!));
+      const foldStats = standardise(pick(train));
+      const foldFit = ridge(project(pick(train), foldStats), train.map((i) => y[i]!), lambda);
+      const testX = project(pick(test), foldStats);
       for (let k = 0; k < test.length; k += 1) {
         preds[test[k]!] = foldFit.intercept + testX[k]!.reduce((sum, v, j) => sum + v * foldFit.beta[j]!, 0);
       }
@@ -451,18 +464,62 @@ export function fitAdjustments(snapshot: Snapshot, calibration: CalibrationTable
   // the base-only model: predict no adjustment at all, which is what a flat multiple would do
   const baseMae = rows.reduce((sum, r) => sum + Math.abs(r.residual), 0) / Math.max(rows.length, 1);
 
-  let best = { lambda: terms.ridgeLambda, preds: outOfFold(terms.ridgeLambda), mae: Number.POSITIVE_INFINITY };
-  for (const lambda of [1, 4, 16, 64, 256]) {
-    const preds = outOfFold(lambda);
-    const mae = maeOf(preds);
-    if (mae < best.mae - 1e-9) best = { lambda, preds, mae };
+  const search = (columns: number[], preferred: number) => {
+    let best = { lambda: preferred, mae: Number.POSITIVE_INFINITY, preds: [] as number[] };
+    for (const lambda of grid) {
+      const preds = outOfFold(lambda, columns);
+      const mae = maeOf(preds);
+      if (mae < best.mae - 1e-9) best = { lambda, mae, preds };
+    }
+    return best;
+  };
+
+  let columns = allColumns.slice();
+  let best = search(columns, terms.ridgeLambda);
+
+  let improving = true;
+  while (improving && columns.length > 1) {
+    improving = false;
+    for (const drop of columns) {
+      const trial = columns.filter((c) => c !== drop);
+      const attempt = search(trial, best.lambda);
+      if (attempt.mae < best.mae * 0.99) {
+        columns = trial;
+        best = attempt;
+        improving = true;
+        break;
+      }
+    }
   }
 
   const gain = baseMae > 0 ? (baseMae - best.mae) / baseMae : 0;
   const kept = Number.isFinite(best.mae) && gain > 0.02;
-  const fit: Fit = kept
-    ? { means: stats.means, sds: stats.sds, ...ridge(X, y, best.lambda), lambda: best.lambda }
-    : { means: stats.means, sds: stats.sds, beta: new Array(rows[0]?.x.length ?? 0).fill(0), intercept: 0, lambda: best.lambda };
+
+  const means = new Array(FEATURES.length).fill(0);
+  const sds = new Array(FEATURES.length).fill(1);
+  const beta = new Array(FEATURES.length).fill(0);
+  let intercept = 0;
+  if (kept) {
+    const picked = rows.map((r) => columns.map((c) => r.x[c]!));
+    const stats = standardise(picked);
+    columns.forEach((c, j) => {
+      means[c] = stats.means[j]!;
+      sds[c] = stats.sds[j]!;
+    });
+    const solution = ridge(project(picked, stats), y, best.lambda);
+    columns.forEach((c, j) => {
+      beta[c] = solution.beta[j]!;
+    });
+    intercept = solution.intercept;
+  } else {
+    const stats = standardise(rows.map((r) => r.x));
+    stats.means.forEach((value, i) => {
+      means[i] = value;
+      sds[i] = stats.sds[i]!;
+    });
+  }
+
+  const fit: Fit = { means, sds, beta, intercept, lambda: best.lambda };
 
   const ratios: number[] = [];
   let covered = 0;
@@ -476,8 +533,14 @@ export function fitAdjustments(snapshot: Snapshot, calibration: CalibrationTable
     if (ratio >= band[0] && ratio <= band[1]) covered += 1;
   }
 
+  const used = kept ? columns.map((c) => FEATURES[c]!) : [];
+  const dropped = FEATURES.filter((name, i) => !kept || !columns.includes(i));
+
   const report: FitReport = rows.length === 0
-    ? { samples: 0, folds, lambda: best.lambda, maeLog: 0, baseMaeLog: 0, gainPct: 0, coverage: 0, medianRatio: 1, termsKept: false }
+    ? {
+      samples: 0, folds, lambda: best.lambda, maeLog: 0, baseMaeLog: 0, gainPct: 0, coverage: 0,
+      medianRatio: 1, termsKept: false, termsUsed: [], termsDropped: [...FEATURES],
+    }
     : {
       samples: rows.length,
       folds,
@@ -488,6 +551,8 @@ export function fitAdjustments(snapshot: Snapshot, calibration: CalibrationTable
       coverage: ratios.length === 0 ? 0 : Number((covered / ratios.length * 100).toFixed(1)),
       medianRatio: ratios.length === 0 ? 1 : Number(median(ratios).toFixed(3)),
       termsKept: kept,
+      termsUsed: used,
+      termsDropped: dropped,
     };
 
   return { fit, report };
@@ -508,7 +573,9 @@ export function termEffects(fit: Fit): TermEffect[] {
       name,
       coefficient: Number(perSd.toFixed(4)),
       factor: Number(factor.toFixed(2)),
-      statement: `${spread[name]}: ×${factor.toFixed(2)}`,
+      statement: perSd === 0
+        ? 'dropped: removing it improved the held-out error'
+        : `${spread[name]}: ×${factor.toFixed(2)}`,
     };
   });
 }

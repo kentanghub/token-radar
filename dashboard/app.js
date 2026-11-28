@@ -84,6 +84,29 @@
       'range = p25 … p75 of category';
     rail.appendChild(formula);
 
+    if (D.fit && D.fit.report && D.fit.report.folds) {
+      rail.appendChild(el('h2', null, 'Fitted terms'));
+      var fx = el('ul', 'cal');
+      D.fit.effects.forEach(function (e) {
+        var li = el('li');
+        li.appendChild(el('span', 'cat', e.name));
+        li.appendChild(el('span', 'x', e.statement.indexOf('dropped') === 0 ? '—' : '×' + (e.factor || 1).toFixed(2)));
+        li.appendChild(el('span', 'n', e.statement));
+        fx.appendChild(li);
+      });
+      rail.appendChild(fx);
+
+      var r = D.fit.report;
+      var fit = el('p', 'terms');
+      fit.innerHTML = (r.termsKept ? 'Terms kept' : 'Terms dropped: they did not beat the base') +
+        ' — ' + r.folds + '-fold out-of-fold error <span>' + r.maeLog.toFixed(2) + '</span> nats against ' +
+        '<span>' + r.baseMaeLog.toFixed(2) + '</span> for the base alone (<span>' + r.gainPct.toFixed(0) + '%</span> better), λ <span>' +
+        r.lambda + '</span>. Median actual/predicted <span>×' + r.medianRatio.toFixed(2) + '</span>; the published range held ' +
+        '<span>' + r.coverage.toFixed(0) + '%</span> of them, against the 50% a p25–p75 band implies.';
+      rail.appendChild(fit);
+    }
+
+
     var details = el('details');
     var summary = el('summary', null, 'Why these multiples');
     details.appendChild(summary);
@@ -103,7 +126,7 @@
     var cats = Object.keys(D.calibration.byCategory).map(function (k) { return D.calibration.byCategory[k]; });
     cats.sort(function (a, b) { return b.samples - a.samples; });
     var max = Math.max.apply(null, cats.map(function (c) { return c.median; }).concat([D.calibration.global.median]));
-    cats.slice(0, 7).forEach(function (c) {
+    cats.slice(0, 5).forEach(function (c) {
       var li = el('li');
       var left = el('div');
       left.appendChild(el('span', 'cat', c.category));
@@ -125,28 +148,6 @@
       D.model.growthClampHigh + '%</span> · a protocol with no start date is priced as <span>' +
       D.model.unknownAgeDays + 'd</span> old. A row’s range is its category’s 25th–75th percentile, not a promise.';
     rail.appendChild(terms);
-
-    if (D.fit && D.fit.report && D.fit.report.holdout) {
-      rail.appendChild(el('h2', null, 'Fitted terms'));
-      var fx = el('ul', 'cal');
-      D.fit.effects.forEach(function (e) {
-        var li = el('li');
-        li.appendChild(el('span', 'cat', e.name));
-        li.appendChild(el('span', 'x', '×' + (e.factor || 1).toFixed(2)));
-        li.appendChild(el('span', 'n', e.statement));
-        fx.appendChild(li);
-      });
-      rail.appendChild(fx);
-
-      var r = D.fit.report;
-      var fit = el('p', 'terms');
-      fit.innerHTML = (r.termsKept ? 'Terms kept' : 'Terms dropped: they did not beat the base') +
-        ' — ' + r.folds + '-fold out-of-fold error <span>' + r.maeLog.toFixed(2) + '</span> nats against ' +
-        '<span>' + r.baseMaeLog.toFixed(2) + '</span> for the base alone (<span>' + r.gainPct.toFixed(0) + '%</span> better), λ <span>' +
-        r.lambda + '</span>. Median actual/predicted <span>×' + r.medianRatio.toFixed(2) + '</span>; the published range held ' +
-        '<span>' + r.coverage.toFixed(0) + '%</span> of them, against the 50% a p25–p75 band implies.';
-      rail.appendChild(fit);
-    }
 
     var live = el('p', 'terms');
     live.innerHTML = 'Yardstick: <span>' + num(D.calibration.measured) + '</span> protocols already trade, median <span>×' +
@@ -246,12 +247,19 @@
     var terms = [];
     for (var i = 0; i < x.length; i++) {
       var z = (x[i] - P.means[i]) / P.sds[i];
-      terms.push({ name: FEATURE_NAMES[i], z: z, factor: Math.exp(z * P.beta[i]), units: FEATURE_UNITS[FEATURE_NAMES[i]] });
+      terms.push({
+        name: FEATURE_NAMES[i],
+        z: z,
+        factor: Math.exp(z * P.beta[i]),
+        units: FEATURE_UNITS[FEATURE_NAMES[i]],
+        dropped: P.beta[i] === 0
+      });
     }
     return { terms: terms, intercept: Math.exp(P.intercept) };
   }
 
   function termLabel(t) {
+    if (t.dropped) { return t.name + ' — dropped by the cross-validation'; }
     return '× ' + t.name + ' (' + t.z.toFixed(1) + ' sd of ' + t.units + ')';
   }
 
@@ -454,7 +462,7 @@
       [(row.category || 'market') + ' base multiple, measured on live tokens', '×' + base.toFixed(2)]
     ];
     terms.terms.forEach(function (t) {
-      lines.push([termLabel(t), '×' + t.factor.toFixed(2)]);
+      lines.push([termLabel(t), t.dropped ? '—' : '×' + t.factor.toFixed(2)]);
     });
     lines.push(['multiple applied', '×' + row.multiple_used.toFixed(2)]);
     lines.forEach(function (pair) {
