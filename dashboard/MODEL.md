@@ -66,31 +66,48 @@ things the snapshot can see:
 Four features and 128 observations is a thin sample for ordinary least squares, and the columns are
 correlated, so the fit is ridge: features standardised with the training mean and deviation, and a
 penalty λ added to the diagonal of XᵀX before the normal equations are solved by Gaussian
-elimination with partial pivoting. Three things are then decided **out of fold**, never on the data
-being fitted — 5-fold, each fold standardising on its own training rows and pricing the rows it
-never saw:
+elimination with partial pivoting.
 
-1. **λ**, over the grid 1, 4, 16, 64, 256. The winner here is λ = 1.
+Everything that could flatter the model is decided **out of fold**, and the fold is honest about the
+base too: for each of the five folds the category multiples are **re-measured on that fold's
+training tokens alone**, then the terms are fitted on those tokens and used to price the tokens the
+fold never saw. Without that, a held-out token's own multiple would help set its category's median
+and the model would be scored on a number it was allowed to see — the first version of this entry did
+exactly that and reported an error 8% better than the truth.
+
+Three decisions come out of that loop:
+
+1. **λ**, over the grid 1, 4, 16, 64, 256. The winner here is λ = 4.
 2. **Which terms survive.** Starting from all four, a term is dropped when removing it improves the
-   out-of-fold error by more than 1%, and the search repeats until nothing improves. It dropped
-   three: **age, growth and chains**. Only size survived.
-3. **Whether the terms are worth having at all.** The base-only model — predict no adjustment,
-   which is what a flat multiple does — has an out-of-fold mean absolute log error of 1.63 nats. The
-   surviving fit reaches 1.51, a 7.5% improvement, so it is kept; a gain under 2% would have set the
-   coefficient to zero and said so on the page.
+   out-of-fold error by more than 2%, and the search repeats until nothing improves. At 2% **none of
+   them can be dropped**: all four earn their place. (At a 1% threshold the search started flipping
+   between `size+age+chains` and `size+growth+chains` depending on the shrinkage prior — a sign it
+   was reading noise, not signal, so the threshold was raised and the instability is stated here
+   rather than hidden.)
+3. **Whether the terms are worth having at all.** The base-only model — the category median with no
+   correction, which is what a flat multiple does — has an out-of-fold mean absolute log error of
+   1.78 nats. The fitted terms reach 1.67, a 6.6% improvement, so they are kept; a gain under 2%
+   would have set every coefficient to zero and said so on the page.
 
-What survives is one term, and it is the least surprising one: **each standard deviation of log TVL
-moves the multiple ×0.45.** A protocol with $2.7bn of TVL is not priced like one with $60m, and
-nothing else in the snapshot earned its place. The page shows the three dropped terms as dropped,
-with the reason, rather than printing ×1.00 and hoping nobody asks.
+| term | effect of +1 standard deviation |
+| --- | --- |
+| size | ×0.45 — big protocols trade at lower multiples of TVL |
+| age | ×0.93 — longer without a token trims it slightly |
+| growth | ×0.72 — last week's TVL growth does not buy a higher multiple |
+| chains | ×1.17 — breadth across chains does |
+
+The size coefficient is the strongest and the least surprising: a $2.7bn vault is not priced like a
+$60m one. The growth coefficient is negative, which is the snapshot's own verdict — TVL that arrived
+last week did not arrive at a premium, and a board that rewarded it would be recommending the thing
+launches are usually priced against.
 
 ## 4. What the model does not claim
 
 - **The error is large and it is reported.** Out of fold, the median ratio of actual to predicted
-  market cap is ×1.00 — the model is unbiased at the median — but the typical absolute error is 1.51
-  nats, about 4.5×. The multiple of TVL is a weak instrument; the page says so rather than quoting an
-  R² that would flatter it.
-- **The range is honest, not generous.** 42% of held-out tokens fell inside the published p25–p75
+  market cap is ×1.11 — the model under-prices by about a tenth — and the typical absolute error is
+  1.67 nats, about 5.3×. The multiple of TVL is a weak instrument; the page says so rather than
+  quoting an R² that would flatter it, and it does not apply a fudge factor to hide the bias.
+- **The range is honest, not generous.** 39% of held-out tokens fell inside the published p25–p75
   band, against the 50% a percentile band implies. The band is not widened after the fact.
 - **No protocol name is special-cased.** Every figure follows from fields the snapshot carries.
   There is no list of "likely airdrops" anywhere in the code.
@@ -106,8 +123,8 @@ Two fields exist so the board cannot pretend to more certainty than it has.
 **Confidence** combines the two things that decide whether a number means anything: how many tokens
 the category was measured on, and how far the fitted correction had to reach. A category of eight or
 more tokens with a correction inside ±1 nat is `high`; four or more inside ±1.6 nats is `medium`;
-anything thinner is `low`. Across the board that is 86 high, 18 medium and 94 low — more than half
-the ranking sits in categories measured on three tokens or fewer, and the page says so rather than
+anything thinner is `low`. Across the board that is 79 high, 25 medium and 94 low — nearly half the
+ranking sits in categories measured on three tokens or fewer, and the page says so rather than
 printing 198 confident-looking numbers.
 
 **Risk notes** are generated from the row's own fields, not written by hand:

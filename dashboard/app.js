@@ -116,6 +116,8 @@
       'its sample count; the range under a value is that category’s 25th–75th percentile.'));
     rail.appendChild(details);
 
+    renderVsMarket();
+
     rail.appendChild(el('h2', null, 'The yardstick, drawn'));
     var scatter = el('div', 'scatter');
     scatter.id = 'scatter';
@@ -155,6 +157,55 @@
       (D.live[0] ? D.live[0].name : '—') + '</span> at <span>' + usd(D.live[0] ? D.live[0].mcap_usd : 0) + '</span>.';
     rail.appendChild(live);
 
+  }
+
+  // ---------- the board against the market ----------
+
+  /**
+   * Where the board's own prices sit inside the market's distribution. Every row is a pre-token
+   * protocol priced at some multiple of its TVL; the market's own tokens have a p25, a median and a
+   * p75. This counts how many rows land in each quarter, which is the one comparison a reader can
+   * make without opening a single row.
+   */
+  function renderVsMarket() {
+    var rail = $('rail');
+    var g = D.calibration.global;
+    var edges = [g.low, g.median, g.high];
+    var counts = [0, 0, 0, 0];
+    D.rows.forEach(function (r) {
+      var m = r.multiple_used;
+      if (m < edges[0]) { counts[0] += 1; }
+      else if (m < edges[1]) { counts[1] += 1; }
+      else if (m < edges[2]) { counts[2] += 1; }
+      else { counts[3] += 1; }
+    });
+
+    rail.appendChild(el('h2', null, 'The board against the market'));
+    var bar = el('div', 'vsbar');
+    var tones = ['vs-q1', 'vs-q2', 'vs-q3', 'vs-q4'];
+    counts.forEach(function (n, i) {
+      if (n === 0) { return; }
+      var seg = el('i', tones[i]);
+      seg.style.flexGrow = String(n);
+      seg.title = n + ' row(s) in this quarter';
+      bar.appendChild(seg);
+    });
+    rail.appendChild(bar);
+
+    var cap = el('p', 'terms');
+    cap.innerHTML = num(counts[3]) + ' above the market’s p75 (×' + g.high.toFixed(2) + ') · ' +
+      num(counts[2]) + ' between median (×' + g.median.toFixed(2) + ') and p75 · ' +
+      num(counts[1]) + ' between p25 (×' + g.low.toFixed(2) + ') and median · ' +
+      num(counts[0]) + ' below p25. The board’s own median multiple is <span>×' + boardMedian().toFixed(2) + '</span>.';
+    rail.appendChild(cap);
+  }
+
+  /** The median multiple the board itself applies, for comparison with the market's. */
+  function boardMedian() {
+    var values = D.rows.map(function (r) { return r.multiple_used; }).sort(function (a, b) { return a - b; });
+    if (values.length === 0) { return 0; }
+    var mid = Math.floor(values.length / 2);
+    return values.length % 2 === 1 ? values[mid] : (values[mid - 1] + values[mid]) / 2;
   }
 
   // ---------- controls ----------

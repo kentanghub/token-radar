@@ -409,69 +409,115 @@ function predict(row: number[], fit: Fit): number {
  */
 export function fitAdjustments(snapshot: Snapshot, calibration: CalibrationTable, terms: ModelTerms = TERMS):
   { fit: Fit; report: FitReport } {
-  const rows: { x: number[]; residual: number; band: [number, number] }[] = [];
-  for (const p of snapshot.protocols) {
-    if (p.mcap_usd === null || p.tvl_usd <= 0) continue;
-    const base = calibration.byCategory[p.category ?? 'none'] ?? calibration.global;
-    if (base.median <= 0) continue;
+  // Only protocols that already trade can measure anything: they carry both a TVL and a market cap.
+  const live = snapshot.protocols.filter((p) => {
+    if (p.mcap_usd === null || p.tvl_usd <= 0) return false;
     const ratio = p.mcap_usd / p.tvl_usd;
-    if (!Number.isFinite(ratio) || ratio <= 0) continue;
-    rows.push({
-      x: features(p, snapshot.as_of, terms),
-      residual: Math.log(ratio) - Math.log(base.median),
-      band: [base.low > 0 ? base.low / base.median : 0.25, base.high > 0 ? base.high / base.median : 4],
-    });
-  }
+    return Number.isFinite(ratio) && ratio > 0;
+  });
 
   const folds = Math.max(2, terms.holdoutEvery);
-  const y = rows.map((r) => r.residual);
   const allColumns = FEATURES.map((_, i) => i);
   const grid = [1, 4, 16, 64, 256];
 
-  /** Out-of-fold predictions over a chosen set of columns: fold f prices the rows it never saw. */
+  /** A protocol's log multiple minus the base a given calibration table assigns its category. */
+  const residualOf = (p: SnapshotProtocol, cal: CalibrationTable) => {
+    const base = cal.byCategory[p.category ?? 'none'] ?? cal.global;
+    const ratio = (p.mcap_usd as number) / p.tvl_usd;
+    return {
+      base,
+      residual: Math.log(ratio) - Math.log(base.median),
+      band: [base.low > 0 ? base.low / base.median : 0.25, base.high > 0 ? base.high / base.median : 4] as [number, number],
+    };
+  };
+
+  /**
+   * Each fold's calibration is measured on that fold's training protocols alone.
+   *
+   * This is the difference between a holdout and a decoration: if the held-out token's own multiple
+   * helped set its category's median, the model is being scored on a number it was allowed to see,
+   * and a thin-prior variant would look better for no reason but leakage.
+   */
+  const foldData = [] as {
+    train: number[]; test: number[]; cal: CalibrationTable; yTrain: number[]; yTest: number[];
+  }[];
+  for (let f = 0; f < folds; f += 1) {
+    const train: number[] = [];
+    const test: number[] = [];
+    live.forEach((_, i) => { (i % folds === f ? test : train).push(i); });
+    if (test.length === 0) continue;
+    const trainProtocols = train.map((i) => live[i]!);
+    const cal = calibrate({ ...snapshot, protocols: trainProtocols }, terms);
+    foldData.push({
+      train,
+      test,
+      cal,
+      yTrain: train.map((i) => residualOf(live[i]!, cal).residual),
+      yTest: test.map((i) => residualOf(live[i]!, cal).residual),
+    });
+  }
+
+  /** Out-of-fold predictions over a chosen set of columns, one fold at a time. */
   const outOfFold = (lambda: number, columns: number[]): number[] => {
-    const preds = new Array<number>(rows.length).fill(Number.NaN);
-    for (let f = 0; f < folds; f += 1) {
-      const train: number[] = [];
-      const test: number[] = [];
-      for (let i = 0; i < rows.length; i += 1) {
-        (i % folds === f ? test : train).push(i);
-      }
-      if (test.length === 0 || train.length < 12) continue;
-      const pick = (indices: number[]) => indices.map((i) => columns.map((c) => rows[i]!.x[c]!));
-      const foldStats = standardise(pick(train));
-      const foldFit = ridge(project(pick(train), foldStats), train.map((i) => y[i]!), lambda);
-      const testX = project(pick(test), foldStats);
-      for (let k = 0; k < test.length; k += 1) {
-        preds[test[k]!] = foldFit.intercept + testX[k]!.reduce((sum, v, j) => sum + v * foldFit.beta[j]!, 0);
+    const preds = new Array<number>(live.length).fill(Number.NaN);
+    for (const fold of foldData) {
+      if (fold.train.length < 12) continue;
+      const pick = (indices: number[]) => indices.map((i) => columns.map((c) => features(live[i]!, snapshot.as_of, terms)[c]!));
+      const foldStats = standardise(pick(fold.train));
+      const foldFit = ridge(project(pick(fold.train), foldStats), fold.yTrain, lambda);
+      const testX = project(pick(fold.test), foldStats);
+      for (let k = 0; k < fold.test.length; k += 1) {
+        preds[fold.test[k]!] = foldFit.intercept + testX[k]!.reduce((sum, v, j) => sum + v * foldFit.beta[j]!, 0);
       }
     }
     return preds;
   };
 
-  const maeOf = (preds: number[]): number => {
+  /** Mean absolute error of an out-of-fold prediction set, and the same for the base-only model. */
+  const scores = (preds: number[]): { mae: number; baseMae: number; ratios: number[]; covered: number } => {
     let error = 0;
+    let baseError = 0;
     let count = 0;
-    for (let i = 0; i < rows.length; i += 1) {
-      const p = preds[i]!;
-      if (!Number.isFinite(p)) continue;
-      error += Math.abs(y[i]! - p);
-      count += 1;
+    const ratios: number[] = [];
+    let covered = 0;
+    for (const fold of foldData) {
+      for (let k = 0; k < fold.test.length; k += 1) {
+        const index = fold.test[k]!;
+        const pred = preds[index]!;
+        if (!Number.isFinite(pred)) continue;
+        const actual = fold.yTest[k]!;
+        error += Math.abs(actual - pred);
+        baseError += Math.abs(actual);
+        const ratio = Math.exp(actual - pred);
+        if (Number.isFinite(ratio) && ratio > 0) {
+          ratios.push(ratio);
+          const band = residualOf(live[index]!, fold.cal).band;
+          if (ratio >= band[0] && ratio <= band[1]) covered += 1;
+        }
+        count += 1;
+      }
     }
-    return count === 0 ? Number.POSITIVE_INFINITY : error / count;
+    return {
+      mae: count === 0 ? Number.POSITIVE_INFINITY : error / count,
+      baseMae: count === 0 ? Number.POSITIVE_INFINITY : baseError / count,
+      ratios,
+      covered,
+    };
   };
 
-  // the base-only model: predict no adjustment at all, which is what a flat multiple would do
-  const baseMae = rows.reduce((sum, r) => sum + Math.abs(r.residual), 0) / Math.max(rows.length, 1);
-
   const search = (columns: number[], preferred: number) => {
-    let best = { lambda: preferred, mae: Number.POSITIVE_INFINITY, preds: [] as number[] };
+    let best = { lambda: preferred, score: scores([]) };
+    best.score = { mae: Number.POSITIVE_INFINITY, baseMae: 0, ratios: [], covered: 0 };
+    let preds: number[] = [];
     for (const lambda of grid) {
-      const preds = outOfFold(lambda, columns);
-      const mae = maeOf(preds);
-      if (mae < best.mae - 1e-9) best = { lambda, mae, preds };
+      const attempt = outOfFold(lambda, columns);
+      const score = scores(attempt);
+      if (score.mae < best.score.mae - 1e-9) {
+        best = { lambda, score };
+        preds = attempt;
+      }
     }
-    return best;
+    return { ...best, preds };
   };
 
   let columns = allColumns.slice();
@@ -483,7 +529,7 @@ export function fitAdjustments(snapshot: Snapshot, calibration: CalibrationTable
     for (const drop of columns) {
       const trial = columns.filter((c) => c !== drop);
       const attempt = search(trial, best.lambda);
-      if (attempt.mae < best.mae * 0.99) {
+      if (attempt.score.mae < best.score.mae * 0.98) {
         columns = trial;
         best = attempt;
         improving = true;
@@ -492,27 +538,31 @@ export function fitAdjustments(snapshot: Snapshot, calibration: CalibrationTable
     }
   }
 
-  const gain = baseMae > 0 ? (baseMae - best.mae) / baseMae : 0;
-  const kept = Number.isFinite(best.mae) && gain > 0.02;
+  const baseMae = best.score.baseMae;
+  const gain = baseMae > 0 && Number.isFinite(baseMae) ? (baseMae - best.score.mae) / baseMae : 0;
+  const kept = Number.isFinite(best.score.mae) && gain > 0.02;
 
+  // the coefficients the page actually applies, fitted on every live token with the chosen columns
   const means = new Array(FEATURES.length).fill(0);
   const sds = new Array(FEATURES.length).fill(1);
   const beta = new Array(FEATURES.length).fill(0);
   let intercept = 0;
+  const xAll = live.map((p) => features(p, snapshot.as_of, terms));
+  const yAll = live.map((p) => residualOf(p, calibration).residual);
   if (kept) {
-    const picked = rows.map((r) => columns.map((c) => r.x[c]!));
+    const picked = xAll.map((x) => columns.map((c) => x[c]!));
     const stats = standardise(picked);
     columns.forEach((c, j) => {
       means[c] = stats.means[j]!;
       sds[c] = stats.sds[j]!;
     });
-    const solution = ridge(project(picked, stats), y, best.lambda);
+    const solution = ridge(project(picked, stats), yAll, best.lambda);
     columns.forEach((c, j) => {
       beta[c] = solution.beta[j]!;
     });
     intercept = solution.intercept;
   } else {
-    const stats = standardise(rows.map((r) => r.x));
+    const stats = standardise(xAll);
     stats.means.forEach((value, i) => {
       means[i] = value;
       sds[i] = stats.sds[i]!;
@@ -521,34 +571,23 @@ export function fitAdjustments(snapshot: Snapshot, calibration: CalibrationTable
 
   const fit: Fit = { means, sds, beta, intercept, lambda: best.lambda };
 
-  const ratios: number[] = [];
-  let covered = 0;
-  for (let i = 0; i < rows.length; i += 1) {
-    const pred = best.preds[i]!;
-    if (!Number.isFinite(pred)) continue;
-    const ratio = Math.exp(y[i]! - pred);
-    if (!Number.isFinite(ratio) || ratio <= 0) continue;
-    ratios.push(ratio);
-    const band = rows[i]!.band;
-    if (ratio >= band[0] && ratio <= band[1]) covered += 1;
-  }
-
   const used = kept ? columns.map((c) => FEATURES[c]!) : [];
   const dropped = FEATURES.filter((name, i) => !kept || !columns.includes(i));
+  const ratios = best.score.ratios;
 
-  const report: FitReport = rows.length === 0
+  const report: FitReport = live.length === 0
     ? {
       samples: 0, folds, lambda: best.lambda, maeLog: 0, baseMaeLog: 0, gainPct: 0, coverage: 0,
       medianRatio: 1, termsKept: false, termsUsed: [], termsDropped: [...FEATURES],
     }
     : {
-      samples: rows.length,
-      folds,
+      samples: live.length,
+      folds: foldData.length,
       lambda: best.lambda,
-      maeLog: Number(best.mae.toFixed(3)),
+      maeLog: Number(best.score.mae.toFixed(3)),
       baseMaeLog: Number(baseMae.toFixed(3)),
       gainPct: Number((gain * 100).toFixed(1)),
-      coverage: ratios.length === 0 ? 0 : Number((covered / ratios.length * 100).toFixed(1)),
+      coverage: ratios.length === 0 ? 0 : Number((best.score.covered / ratios.length * 100).toFixed(1)),
       medianRatio: ratios.length === 0 ? 1 : Number(median(ratios).toFixed(3)),
       termsKept: kept,
       termsUsed: used,

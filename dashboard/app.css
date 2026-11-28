@@ -361,3 +361,19 @@ table.board-table {
   margin-top: 4px;
   font-family: var(--mono);
 }
+
+/* ---------- board against market ---------- */
+
+.vsbar {
+  display: flex;
+  height: 10px;
+  margin: 2px 0 6px;
+  border: 1px solid var(--rule);
+  background: var(--rule-2);
+}
+
+.vsbar i { display: block; height: 100%; }
+.vsbar .vs-q1 { background: #c9b48e; }
+.vsbar .vs-q2 { background: #9c5c12; }
+.vsbar .vs-q3 { background: #16233a; }
+.vsbar .vs-q4 { background: #0f6a60; }
