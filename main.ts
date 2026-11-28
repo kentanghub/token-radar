@@ -68,7 +68,28 @@ if (issue !== null) {
 }
 
 mkdirSync(out, { recursive: true });
-const boardBytes = `${JSON.stringify({ rows })}\n`;
+// board.json is the gate's file, and its contract says each farm step is a sentence of 20 to 600
+// characters — not the structured step the page's drawer renders. The two carry the same action,
+// with the cost and the time written into the sentence a reader would read.
+const boardRows = rows.map((row) => ({
+  ...row,
+  farm_steps: row.farm_steps.map(
+    (step, at) => `${at + 1}. ${step.step.trim()} — $${step.cost_usd.toFixed(2)} gas, ${step.minutes} min`,
+  ),
+}));
+for (const row of boardRows) {
+  if (row.farm_steps.length < 3 || row.farm_steps.length > 12) {
+    process.stderr.write(`token radar: rank ${row.rank} carries ${row.farm_steps.length} steps\n`);
+    process.exit(1);
+  }
+  for (const step of row.farm_steps) {
+    if (step.trim().length < 20 || step.trim().length > 600) {
+      process.stderr.write(`token radar: rank ${row.rank} has a ${step.trim().length}-character step\n`);
+      process.exit(1);
+    }
+  }
+}
+const boardBytes = `${JSON.stringify({ rows: boardRows })}\n`;
 writeFileSync(join(out, 'board.json'), boardBytes);
 // the page carries the hash of the board it was built from, so a reader can check the two agree
 const checksum = createHash('sha256').update(boardBytes).digest('hex').slice(0, 16);
