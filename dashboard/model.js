@@ -21,15 +21,16 @@
     };
   }
   
-  function economics(row, capital, terms) {
+  function economics(row, capital, terms, cohortOverride) {
     var hold = row.hold_days;
     var gas = row.farm_cost_usd;
     var charge = capital * terms.capitalCharge * (hold / 365);
-    var expectedAirdrop = (capital / Math.max(row.tvl_usd, 1)) * terms.airdropPoolShare * row.fair_value_usd * row.launch_odds;
+    var cohort = Math.max(row.tvl_usd * (cohortOverride || terms.cohortShare || 0.5), 1);
+    var expectedAirdrop = (capital / cohort) * terms.airdropPoolShare * row.fair_value_usd * row.launch_odds;
     var net = expectedAirdrop - gas - charge;
     var hours = Math.max(row.farm_minutes / 60, 0.25);
     var perHour = net / hours;
-    var unit = terms.airdropPoolShare * row.fair_value_usd * row.launch_odds / Math.max(row.tvl_usd, 1) -
+    var unit = terms.airdropPoolShare * row.fair_value_usd * row.launch_odds / cohort -
       terms.capitalCharge * (hold / 365);
     return {
       capital: capital,

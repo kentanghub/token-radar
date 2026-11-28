@@ -11,6 +11,7 @@
   verdict: 'all',
   watchOnly: false,
   capital: 50000,
+    cohort: 0.5,
   farmable: false,
   sort: 'implied_value_usd',
   dir: -1,
@@ -50,7 +51,7 @@
   }
   /** The shared model's arithmetic — the same file main.ts ran. */
   function economicsOf(row, capital) {
-  return window.LedgerModel.economics(row, capital, D.model);
+  return window.LedgerModel.economics(row, capital, D.model, state.cohort);
   }
   function el(tag, cls, text) {
   var node = document.createElement(tag);
@@ -60,6 +61,7 @@
   }
   function renderFacts() {
   var facts = $('facts');
+  facts.innerHTML = '';
   [
     ['Snapshot', D.as_of],
     ['Watchlist', D.coverage.covered + ' / ' + D.coverage.watchlist],
@@ -233,80 +235,13 @@
     num(counts[0]) + ' below p25. The board’s own median multiple is <span>×' + boardMedian().toFixed(2) + '</span>.';
   rail.appendChild(cap);
   rail.appendChild(el('h2', null, 'The yardstick, drawn'));
-  var scatter = el('div', 'scatter');
-  scatter.id = 'scatter';
-  rail.appendChild(scatter);
-  renderScatter();
+
   }
   function boardMedian() {
   var values = D.rows.map(function (r) { return r.multiple_used; }).sort(function (a, b) { return a - b; });
   if (values.length === 0) { return 0; }
   var mid = Math.floor(values.length / 2);
   return values.length % 2 === 1 ? values[mid] : (values[mid - 1] + values[mid]) / 2;
-  }
-  function renderScatter() {
-  var host = $('scatter');
-  if (!host) { return; }
-  host.innerHTML = '';
-  var W = 196;
-  var H = 104;
-  var pad = 4;
-  var pts = D.live.filter(function (l) { return l.tvl_usd > 0 && l.multiple > 0; });
-  if (!pts.length) { return; }
-  var xs = pts.map(function (l) { return Math.log(l.tvl_usd) / Math.LN10; });
-  var ys = pts.map(function (l) { return Math.log(l.multiple) / Math.LN10; });
-  var xMin = Math.min.apply(null, xs);
-  var xMax = Math.max.apply(null, xs);
-  var yMin = Math.min.apply(null, ys);
-  var yMax = Math.max.apply(null, ys);
-  var sx = function (v) { return pad + ((v - xMin) / (xMax - xMin || 1)) * (W - pad * 2); };
-  var sy = function (v) { return H - pad - ((v - yMin) / (yMax - yMin || 1)) * (H - pad * 2); };
-  var ns = 'http://www.w3.org/2000/svg';
-  var svg = document.createElementNS(ns, 'svg');
-  svg.setAttribute('viewBox', '0 0 ' + W + ' ' + H);
-  svg.setAttribute('width', '100%');
-  svg.setAttribute('height', String(H));
-  svg.setAttribute('role', 'img');
-  svg.setAttribute('aria-label', 'market cap per dollar of TVL against TVL, for the tokens the snapshot already carries');
-  var medianY = sy(Math.log(D.calibration.global.median) / Math.LN10);
-  var rule = document.createElementNS(ns, 'line');
-  rule.setAttribute('x1', pad);
-  rule.setAttribute('x2', W - pad);
-  rule.setAttribute('y1', medianY);
-  rule.setAttribute('y2', medianY);
-  rule.setAttribute('stroke', '#9c5c12');
-  rule.setAttribute('stroke-dasharray', '3 3');
-  rule.setAttribute('stroke-width', '0.8');
-  rule.setAttribute('opacity', '0.7');
-  svg.appendChild(rule);
-  pts.forEach(function (l, i) {
-    var c = document.createElementNS(ns, 'circle');
-    c.setAttribute('cx', sx(xs[i]).toFixed(1));
-    c.setAttribute('cy', sy(ys[i]).toFixed(1));
-    c.setAttribute('r', '1.5');
-    c.setAttribute('fill', '#16233a');
-    c.setAttribute('opacity', '0.42');
-    var title = document.createElementNS(ns, 'title');
-    title.textContent = l.name + ' — ' + usd(l.mcap_usd) + ' on ' + usd(l.tvl_usd) + ' TVL, ×' + l.multiple.toFixed(2);
-    c.appendChild(title);
-    svg.appendChild(c);
-  });
-  var row = D.rows.filter(function (r) { return r.slug === state.slug; })[0];
-  if (row && row.tvl_usd > 0) {
-    var dot = document.createElementNS(ns, 'circle');
-    dot.setAttribute('cx', sx(Math.log(row.tvl_usd) / Math.LN10).toFixed(1));
-    dot.setAttribute('cy', sy(Math.log(row.multiple_used) / Math.LN10).toFixed(1));
-    dot.setAttribute('r', '3.4');
-    dot.setAttribute('fill', 'none');
-    dot.setAttribute('stroke', '#9c5c12');
-    dot.setAttribute('stroke-width', '1.6');
-    svg.appendChild(dot);
-  }
-  host.appendChild(svg);
-  var cap = el('div', 'scatter-cap');
-  cap.textContent = 'TVL → · multiple ↑ · dashed line: market median ×' + D.calibration.global.median.toFixed(2) +
-    (row ? ' · ring: ' + row.name : '');
-  host.appendChild(cap);
   }
   function renderControls() {
   var box = $('controls');
@@ -347,12 +282,31 @@
   capital.addEventListener('input', function () {
     var value = parseFloat(capital.value);
     state.capital = isFinite(value) && value >= 100 ? value : 50000;
+    renderFacts();
     renderBoard();
   });
   box.appendChild(capital);
   verdict.value = state.verdict;
   verdict.addEventListener('change', function () { state.verdict = verdict.value; renderBoard(); });
   box.appendChild(verdict);
+  var cohortLabel = el('label', 'cap-label', 'Cohort %');
+  box.appendChild(cohortLabel);
+  var cohortInput = el('input');
+  cohortInput.type = 'number';
+  cohortInput.min = '1';
+  cohortInput.max = '100';
+  cohortInput.step = '5';
+  cohortInput.value = String(Math.round(state.cohort * 100));
+  cohortInput.id = 'cohort';
+  cohortInput.title = 'share of the protocol TVL assumed to be farming the same points — the denominator of your share';
+  cohortInput.addEventListener('input', function () {
+    var pct = parseFloat(cohortInput.value);
+    state.cohort = isFinite(pct) && pct >= 1 ? Math.min(pct, 100) / 100 : 0.5;
+    renderFacts();
+    renderBoard();
+  });
+  box.appendChild(cohortInput);
+
   var farmable = el('button', 'chip', 'Farmable only');
   farmable.setAttribute('aria-pressed', String(state.farmable));
   farmable.addEventListener('click', function () {
@@ -491,8 +445,7 @@
     var ageCell = el('td', 'num');
     if (r.age_days === null) {
     var estimate = el('span', 'tag early', Math.round(categoryAge(r.category) / 30) + ' mo est');
-    estimate.title = 'no listed_at; category median (' +
-      Math.round(categoryAge(r.category) / 30) + ' months), model used ' + D.model.unknownAgeDays + 'd base';
+    estimate.title = 'no listed_at: category median, ' + D.model.unknownAgeDays + 'd used for odds';
     ageCell.appendChild(estimate);
     } else {
     ageCell.textContent = Math.round(r.age_days / 30) + ' mo';
@@ -579,10 +532,9 @@
   table.appendChild(body);
   board.appendChild(table);
   var note = el('p', 'terms');
-  note.textContent = 'These are the tokens the model is measured against: ' + D.calibration.measured +
-    ' protocols that already trade, median ×' + D.calibration.global.median.toFixed(2) +
-    ', p25 ×' + D.calibration.global.low.toFixed(2) + ', p75 ×' + D.calibration.global.high.toFixed(2) +
-    '. They are not ranked with the pre-token rows because their value is the market’s, not the model’s.';
+  note.textContent = 'The ' + D.calibration.measured + ' tokens the model is measured against: median ×' +
+    D.calibration.global.median.toFixed(2) + ', p25 ×' + D.calibration.global.low.toFixed(2) +
+    ', p75 ×' + D.calibration.global.high.toFixed(2) + '. Not ranked with the pre-token rows: their value is the market’s.';
   board.appendChild(note);
   }
   /** Close the drawer and give the rail its column back. */
@@ -714,7 +666,8 @@
   var live = economicsOf(row, state.capital);
   [
     ['reference deposit', money(live.capital)],
-    ['× your share of TVL', (live.capital / row.tvl_usd * 100).toFixed(4) + '%'],
+    ['× your share of the farming cohort (' + (D.model.cohortShare * 100).toFixed(0) + '% of TVL)',
+      (live.capital / Math.max(row.tvl_usd * D.model.cohortShare, 1) * 100).toFixed(3) + '%'],
     ['× pool reaching depositors', (D.model.airdropPoolShare * 100).toFixed(0) + '% of fair value'],
     ['× launch odds', (row.launch_odds * 100).toFixed(0) + '%'],
     ['= expected airdrop', money(live.expected)],
@@ -794,7 +747,6 @@
     });
   colB.appendChild(cats);
   renderBoard();
-  renderScatter();
   }
   function renderColophon() {
   var foot = $('colophon');

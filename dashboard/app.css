@@ -37,9 +37,6 @@ html, body {margin:0;background:var(--paper);color:var(--ink);font-family:var(--
 .vsbar .vs-q2 {background:#9c5c12}
 .vsbar .vs-q3 {background:#16233a}
 .vsbar .vs-q4 {background:#0f6a60}
-.scatter {margin:2px 0 8px}
-.scatter svg {display:block;background:#fff;border:1px solid var(--rule)}
-.scatter-cap {font-size:10px;color:var(--ink-3);line-height:1.45;margin-top:4px;font-family:var(--mono)}
 .controls {display:flex;flex-wrap:wrap;align-items:center;gap:7px;padding-bottom:9px;margin-bottom:5px;border-bottom:2px solid var(--ink)}
 .controls input[type="search"], .controls select, #capital {font:inherit;font-size:12px;padding:5px 9px;border:1px solid var(--rule);border-radius:3px;background-color:#fff;color:var(--ink)}
 .controls select {appearance:none;background-image:linear-gradient(45deg,transparent 50%,var(--ink-3) 50%),linear-gradient(135deg,var(--ink-3) 50%,transparent 50%);background-position:calc(100% - 14px) 12px,calc(100% - 9px) 12px;background-size:5px 5px,5px 5px;background-repeat:no-repeat;padding-right:26px}

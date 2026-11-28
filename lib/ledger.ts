@@ -65,6 +65,9 @@ export interface ModelTerms {
   referenceCapital: number;
   /** What a dollar of locked capital costs per year, as a decimal. */
   capitalCharge: number;
+  /** Share of a protocol's TVL assumed to be farming the same points: the denominator of a share.
+   *  Airdrop hunters are a fraction of deposits, so using TVL itself understates every position. */
+  cohortShare: number;
 }
 
 export const TERMS: ModelTerms = {
@@ -77,6 +80,7 @@ export const TERMS: ModelTerms = {
   airdropPoolShare: 0.10,
   referenceCapital: 50000,
   capitalCharge: 0.08,
+  cohortShare: 0.5,
 };
 
 export const FEATURES = ['size', 'age', 'growth', 'chains'] as const;
@@ -921,11 +925,12 @@ export function buildBoard(snapshot: Snapshot, limit = 220, terms: ModelTerms = 
     const holdDays = steps.reduce((most, s) => Math.max(most, s.wait_days ?? 0), 0);
     const capital = terms.referenceCapital;
     const capitalCharge = capital * terms.capitalCharge * (holdDays / 365);
-    const expected = (capital / Math.max(p.tvl_usd, 1)) * terms.airdropPoolShare * fair.fair * odds;
+    const cohort = Math.max(p.tvl_usd * terms.cohortShare, 1);
+    const expected = (capital / cohort) * terms.airdropPoolShare * fair.fair * odds;
     const net = expected - gas - capitalCharge;
     const hours = Math.max(minutes / 60, 0.25);
     const perHour = net / hours;
-    const unitValue = terms.airdropPoolShare * fair.fair * odds / Math.max(p.tvl_usd, 1) - terms.capitalCharge * (holdDays / 365);
+    const unitValue = terms.airdropPoolShare * fair.fair * odds / cohort - terms.capitalCharge * (holdDays / 365);
     const breakeven = unitValue > 0 ? Math.round(gas / unitValue) : null;
     const verdict: FarmEconomics['verdict'] = net > 0 && perHour >= 50 ? 'FARM' : net > 0 ? 'THIN' : 'SKIP';
     return {

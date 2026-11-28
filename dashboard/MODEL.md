@@ -1,14 +1,12 @@
 # The ledger, in full
 
-The page renders `window.RADAR`, a JSON document `main.ts` writes from the sealed snapshot. This file
-says how every number was produced, what the board refuses to claim, and how a reader can check it
-without trusting the page.
+The page renders `window.RADAR`, which `main.ts` writes from the sealed snapshot. This file says how
+every number was produced, what the board refuses to claim, and how to check it.
 
 ## 1. Every protocol lands in exactly one lane
 
-A board that shows 210 of 758 and stays quiet about the other 548 cannot be audited. Each protocol
-is classified once, in this order, and the strip counts the lanes and checks they sum to the
-snapshot:
+A board that shows 210 of 758 and says nothing about the other 548 cannot be audited. Each protocol
+is classified once, in this order, and the strip counts the lanes and checks they sum:
 
 | lane | rule |
 | --- | --- |
@@ -99,16 +97,19 @@ actually achieved (**50.8%** here, against the 50% the band promises).
 
 Each plan is priced for a reference deposit; the verdict is arithmetic:
 
-    expected airdrop = (deposit ÷ TVL) × 10% of fair value × odds   [deposit is adjustable on the page]
+    cohort           = deposit-holders farming the same points = 50% of TVL   [adjustable on the page]
+    expected airdrop = (deposit ÷ cohort) × 10% of fair value × odds
     capital charge   = deposit × 8%/yr × hold days
     net              = expected airdrop − gas − capital charge
     verdict          = FARM if net > 0 and net/hour ≥ $50 · THIN if net > 0 · SKIP otherwise
 
-The three assumptions — a $50,000 deposit, a tenth of fair value reaching depositors pro-rata, an
-eight percent annual charge on locked capital — are printed on the row and in the drawer, because
-they decide the verdict. At $50,000 most large vaults are **SKIP**: that position in a $2.75bn vault
-is 0.002% of it, and the pro-rata airdrop does not cover the charge. The drawer also states the
-deposit at which the verdict turns positive, so "SKIP" does not read as "never".
+The denominator is the **cohort**, not TVL: airdrop hunters are a fraction of deposits, and pricing
+your share against a whole $2.75bn vault makes every position look worthless. Half is the stated
+assumption and the page carries the control, so a reader who disagrees moves it and watches the
+verdicts change. At $50,000 with half the TVL farming, 92 of 210 rows clear the bar. Every assumption
+— deposit, cohort, the tenth of fair value, the eight percent charge — is printed on the row and in
+the drawer, and the drawer states the deposit at which a verdict turns positive, so "SKIP" does not
+read as "never".
 
 Plans run in the order a person would do them: decide the chain → how it is entered (a curator is not
 a venue; its vaults sit in a host lending market) → vet the contract or transfer restrictions → size
@@ -128,19 +129,16 @@ screenshot of one: the reader's machine runs the model.
 ## 7. What the page checks about itself
 
 The strip is computed in the browser from the data the page was given, so a screenshot is evidence:
-
-- board order (ranks 1..n, expected never rises), watchlist (40 present), plans (3–12 costed steps),
-  board hash (sha256, in the footer), recomputed (every row rebuilt by `dashboard/model.js`), lanes
-  (counts sum to the snapshot's total).
+board order (ranks 1..n, expected never rises), watchlist (40 present), plans (3–12 costed steps),
+board hash (sha256, in the footer), recomputed (every row rebuilt by `dashboard/model.js`), lanes
+(counts sum to the snapshot's total).
 
 Two further views keep it auditable: **The board against the market** counts rows in each quarter of
-the market's distribution, and **Traded tokens (144)** lists the tokens the calibration is measured
-from with their real caps and multiples.
+the market's distribution; **Traded tokens (144)** lists the calibration's own tokens.
 
 ## 8. What this does not claim
 
 The error is large and reported as a multiple (×5): that is what TVL buys you as a predictor of
-market cap, and the page says so instead of quoting an R². A recorded absence is not a fact — a
-protocol that records no token may still have one its record does not carry, so the lanes state what
-was refused and why. The verdict is not advice: it is the arithmetic of one deposit size and one
-allocation assumption, printed with both. No protocol name is special-cased.
+market cap, said instead of quoting an R². A recorded absence is not a fact — a protocol that records
+no token may still have one its record does not carry, so the lanes state what was refused and why.
+The verdict is arithmetic on a stated deposit and cohort, printed with both. No name is special-cased.
