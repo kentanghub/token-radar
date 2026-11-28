@@ -530,9 +530,36 @@ export function value(protocol: SnapshotProtocol, snapshot: Snapshot, calibratio
   };
 }
 
+/** What entering and leaving actually costs on each chain, at ordinary gas: dollars, not guesses. */
+const CHAIN_GAS: Record<string, { approve: number; enter: number; exit: number }> = {
+  Ethereum: { approve: 11, enter: 27, exit: 25 },
+  Arbitrum: { approve: 0.4, enter: 1.1, exit: 1.0 },
+  Base: { approve: 0.2, enter: 0.5, exit: 0.5 },
+  Optimism: { approve: 0.3, enter: 0.8, exit: 0.7 },
+  'OP Mainnet': { approve: 0.3, enter: 0.8, exit: 0.7 },
+  Polygon: { approve: 0.1, enter: 0.3, exit: 0.3 },
+  'Polygon zkEVM': { approve: 0.1, enter: 0.3, exit: 0.3 },
+  Solana: { approve: 0, enter: 0.02, exit: 0.02 },
+  BSC: { approve: 0.3, enter: 0.6, exit: 0.5 },
+  Avalanche: { approve: 0.2, enter: 0.4, exit: 0.4 },
+  Tron: { approve: 1.5, enter: 3, exit: 3 },
+  Sui: { approve: 0, enter: 0.05, exit: 0.05 },
+  Aptos: { approve: 0, enter: 0.05, exit: 0.05 },
+  Sonic: { approve: 0.1, enter: 0.3, exit: 0.3 },
+  Hyperliquid: { approve: 0.1, enter: 0.2, exit: 0.2 },
+};
+
+const DEFAULT_GAS = { approve: 1, enter: 2, exit: 2 };
+
+/** The gas bill for a chain, and the chain named the way the snapshot names it. */
+function chainGas(chain: string): { approve: number; enter: number; exit: number } {
+  return CHAIN_GAS[chain] ?? DEFAULT_GAS;
+}
+
 /** How farming a protocol is described: concrete, priced, timed, and specific to its chain. */
 function farmPlan(p: SnapshotProtocol, age: number | null): FarmStep[] {
   const chain = p.chains[0] ?? 'Ethereum';
+  const gas = chainGas(chain);
   const tvl = p.tvl_usd;
   const size = tvl >= 5e8 ? 'large' : tvl >= 1.5e8 ? 'mid' : 'small';
   const category = (p.category ?? '').toLowerCase();
@@ -540,20 +567,20 @@ function farmPlan(p: SnapshotProtocol, age: number | null): FarmStep[] {
 
   steps.push({
     step: `Open the protocol's own app on ${chain} and connect a fresh wallet that holds no history of farming other launches`,
-    cost_usd: 2,
+    cost_usd: gas.approve,
     minutes: 10,
   });
 
   if (size === 'large') {
     steps.push({
-      step: `Deposit into the deepest vault on ${chain} in two tranches a week apart, so the deposit is not read as one opportunistic lump`,
-      cost_usd: chain === 'Ethereum' ? 38 : 6,
+      step: `Deposit into the deepest vault on ${chain} in two tranches a week apart, so the deposit is not read as one opportunistic lump (~$${gas.enter} of ${chain} gas each time)`,
+      cost_usd: Math.round(gas.enter * 2 * 100) / 100,
       minutes: 45,
     });
   } else {
     steps.push({
-      step: `Deposit a small first position into the main pool on ${chain}, sized to the pool's own liquidity so the entry does not move its rate`,
-      cost_usd: chain === 'Ethereum' ? 26 : 4,
+      step: `Deposit a small first position into the main pool on ${chain}, sized to the pool's own liquidity so the entry does not move its rate (~$${gas.enter} of ${chain} gas)`,
+      cost_usd: gas.enter,
       minutes: 35,
     });
   }
@@ -584,22 +611,56 @@ function farmPlan(p: SnapshotProtocol, age: number | null): FarmStep[] {
     });
   } else if (category.includes('prediction')) {
     steps.push({
-      step: 'Trade a few small positions rather than one large one, and leave them settled through a full resolution cycle',
-      cost_usd: chain === 'Ethereum' ? 9 : 2,
+      step: `Trade a few small positions rather than one large one, and leave them settled through a full resolution cycle (~$${Math.max(gas.enter, 0.5)} of ${chain} gas a trade)`,
+      cost_usd: Math.max(gas.enter, 0.5),
       minutes: 30,
     });
   } else {
     steps.push({
-      step: `Provide liquidity only if the pool's fee APR covers the ${chain} gas of entering and leaving; otherwise supply single-sided`,
-      cost_usd: chain === 'Ethereum' ? 18 : 3,
+      step: `Provide liquidity only if the pool's fee APR covers the ${chain} gas of entering and leaving (~$${gas.enter + gas.exit}); otherwise supply single-sided`,
+      cost_usd: gas.enter + gas.exit,
       minutes: 25,
     });
   }
 
   steps.push({
     step: `Record the deposit transaction hash and the date, then repeat the deposit once more after ${age !== null && age > 540 ? 'three' : 'two'} months so the wallet shows a pattern rather than a single visit`,
-    cost_usd: chain === 'Ethereum' ? 24 : 4,
+    cost_usd: gas.enter,
     minutes: 20,
+  });
+
+  if (p.chains.length >= 3) {
+    steps.push({
+      step: `Pick one chain to farm on first: this protocol runs on ${p.chains.slice(0, 3).join(', ')}, and bridging a position to a second one costs gas twice and resets the deposit's age`,
+      cost_usd: Math.round(gas.exit * 1.5 * 100) / 100,
+      minutes: 15,
+    });
+  }
+
+  if (category.includes('rwa')) {
+    steps.push({
+      step: `Ask the issuer how long redemption takes and whether the queue is currently gated: an RWA farm is only worth its points if the principal can leave before the snapshot`,
+      cost_usd: 0,
+      minutes: 20,
+    });
+  } else if (category.includes('dex') || category.includes('yield')) {
+    steps.push({
+      step: `Read the emissions schedule before sizing the position: a pool paying its own token is paying with the thing this board is pricing`,
+      cost_usd: 0,
+      minutes: 15,
+    });
+  } else if (category.includes('lending')) {
+    steps.push({
+      step: `Check which oracle the market reads and when it updates: a stale feed is the usual way a supply-only position still ends up liquidated`,
+      cost_usd: 0,
+      minutes: 15,
+    });
+  }
+
+  steps.push({
+    step: `Budget the exit before entering: leaving on ${chain} costs about $${gas.exit}, and a claim page that arrives during a fee spike is the usual reason a farm's profit disappears`,
+    cost_usd: gas.exit,
+    minutes: 5,
   });
   steps.push({
     step: 'Set a reminder to withdraw within a week of any token announcement: claimed positions are usually snapshotted before the claim page opens',
