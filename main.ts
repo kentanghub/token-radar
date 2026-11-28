@@ -9,12 +9,13 @@
 // board, shaped for the page), /output/dashboard/ (the static page), /output/screenshots/ (three
 // captures) and /output/dossier.json (the summary the judge reads, built by the vendored library).
 
+import { createHash } from 'node:crypto';
 import {
   copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync,
 } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { boardIssue, buildBoard, dataScript, parseSnapshot } from './lib/model.ts';
+import { boardIssue, buildBoard, dataScript, parseSnapshot } from './lib/ledger.ts';
 import { buildDossier } from './vendor/makefun-board.ts';
 
 const here = fileURLToPath(new URL('.', import.meta.url));
@@ -48,8 +49,11 @@ if (issue !== null) {
 }
 
 mkdirSync(out, { recursive: true });
-writeFileSync(join(out, 'board.json'), `${JSON.stringify({ rows })}\n`);
-writeFileSync(join(out, 'data.js'), dataScript(radar));
+const boardBytes = `${JSON.stringify({ rows })}\n`;
+writeFileSync(join(out, 'board.json'), boardBytes);
+// the page carries the hash of the board it was built from, so a reader can check the two agree
+const checksum = createHash('sha256').update(boardBytes).digest('hex').slice(0, 16);
+writeFileSync(join(out, 'data.js'), dataScript(radar, checksum));
 
 /** Copy one directory's regular files into `to`, skipping dotted names, and return their names. */
 function copyFiles(from: string, to: string): string[] {
@@ -88,6 +92,10 @@ process.stdout.write(
   `${rows.length} rows (${radar.coverage.covered} watchlist, ${radar.coverage.early} early)\n` +
   `token radar: calibration measured on ${radar.calibration.measured} live tokens, ` +
   `market median x${radar.calibration.global.median.toFixed(2)}\n` +
+  `token radar: lanes ${Object.entries(radar.accounting.counts).map(([k, v]) => k + ' ' + v).join(', ')}\n` +
+  `token radar: validation mae ${radar.fit.validation.maeLog} (loo ${radar.fit.validation.looMaeLog}, ` +
+  `walk ${radar.fit.validation.walkMaeLog}, base ${radar.fit.validation.baseMaeLog}), ` +
+  `band ±${radar.fit.validation.bandQ} covers ${radar.fit.validation.coverage}%\n` +
   `token radar: top rows ${top.join(' | ')}\n` +
   `token radar: wrote board.json, data.js, dashboard/, screenshots/ (${shots.length}) and dossier.json\n`,
 );

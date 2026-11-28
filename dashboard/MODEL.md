@@ -1,44 +1,40 @@
-# The value model, in full
+# The ledger, in full
 
-The page you are looking at is a rendering of `window.RADAR`, a JSON document written by
-`main.ts` from the sealed snapshot. This file states exactly how every number in it was produced,
-so nothing on the page has to be taken on trust.
+The page you are looking at renders `window.RADAR`, a JSON document `main.ts` writes from the sealed
+snapshot. This file states how every number on it was produced, what it refuses to claim, and how a
+reader can check it without trusting the page.
 
-## 1. What is ranked, and what is refused
+## 1. Every protocol lands in exactly one lane
 
-A protocol is ranked when all three token fields — `mcap_usd`, `gecko_id`, `symbol` — are null, and
-when it is not a product of a token that already trades. The refusal test is the watchlist's own
-rule, applied to every row, because the task makes the watchlist a floor and never a ceiling:
+A board that shows 210 of 758 protocols and stays quiet about the other 548 is a board nobody can
+audit. Each protocol is classified once, in this order, and the header strip counts the lanes and
+checks that they sum to the snapshot:
 
-- category `Bridge`, `Canonical Bridge`, `Liquid Staking`, `Liquid Restaking`, `Restaked BTC`, `CEX`
-- a name carrying the whole word wrapped, staked, restaking, restaked or bridged
-- a name beginning with an exchange's own name (Binance, Coinbase, Bybit, Kraken, Bitget, OKX,
-  Bitfinex, Gemini)
-- a name ending in a version marker (`V2`, `v3`, `2.0`), which is a pool of the protocol it repeats
+| lane | rule |
+| --- | --- |
+| traded | carries a market cap, a CoinGecko id or a symbol — the market's own yardstick |
+| exchange | category `CEX` or a name beginning with an exchange's own name |
+| bridge | a bridge or canonical bridge: a product of the assets it moves |
+| wrapped | a name carrying wrapped / staked / restaked / bridged, or ending in a ticker |
+| versioned | a name ending in a release marker (`V2`, `v3`, `2.0`): a pool of the protocol it repeats |
+| issuance | a stablecoin category, or a dollar-token name: the supply *is* the token |
+| native-chain | category `Chain`: the chain's own asset is native to it |
+| ranked | no token recorded and no rule refuses it — the board |
 
-One more refusal applies to everything except a watchlist row: a **stablecoin issuance** — categories
-like `Stablecoin`, `Dual-Token Stablecoin`, `Algo-Stable` — is not ranked, because its TVL is coins
-printed rather than deposits waiting for a launch. The watchlist overrides every refusal, because the
-task makes it the board's floor: USDD is a dollar peg by any reading, but the house names it, so it
-is ranked, flagged `watchlist`, and its category (`CDP`) is stated rather than hidden.
+A watchlist protocol is always `ranked`, because the task makes the watchlist the floor of the board.
+That override is visible rather than silent: the row keeps the lane its filters wanted and carries a
+launch-odds penalty for it. `Bittensor dTAO` is on the watchlist and ends in a ticker, so it is
+ranked with its odds multiplied by 0.25 and the reason shown. `USDD` is a dollar token in `CDP`, so
+it is ranked with its odds multiplied by 0.10 — a stablecoin's supply is not a farm position.
 
-Without these tests the top of the board is Coinbase Bridge, WBTC, Bybit and Binance Bitcoin —
-bridged and custodial wrappers of assets that already trade. Those are the past, not the future.
+On the 2026-11-14 snapshot: **758 = 210 ranked + 416 traded + 47 exchanges + 44 bridges + 26
+wrapped + 11 versioned + 2 issuance + 2 native chains + 0 unclassified.**
 
-The other half of that separation is visible, not implied: the **Traded tokens** toggle switches the
-table to the 144 protocols whose token already trades, with their market cap and the multiple the
-market actually pays. It is the same data the calibration is measured from, shown as a sortable list
-rather than quoted as a statistic, so a reader can check the model against its own yardstick.
+## 2. Fair value: the market's own multiple, measured per category
 
-758 protocols in, 342 record no token, 196 survive the refusal test and are ranked — 40 of them
-named by the watchlist, the rest below the floor.
-
-## 2. The base multiple, measured per category
-
-128 protocols in the snapshot already trade, so market cap per dollar of TVL is read off them. It
-is a savage distribution: median 0.20×, 25th percentile 0.04×, 75th 1.04×, 90th 2.95×, maximum
-400×. A single flat multiple would therefore be wrong for most rows at once, and the error would be
-in one direction for whole categories:
+128 protocols in the snapshot trade with both a TVL and a market cap, so the multiple is read off
+them rather than assumed. The distribution is savage — median 0.20×, 25th percentile 0.04×, 90th
+2.95×, maximum 400× — and category moves it by an order of magnitude:
 
 | category | tokens | median multiple |
 | --- | --- | --- |
@@ -52,141 +48,109 @@ in one direction for whole categories:
 | RWA | 9 | 0.24× |
 | Yield | 9 | 0.20× |
 
-Each category's median is shrunk toward the market median in proportion to how few examples it has,
-`w = n / (n + 10)`, computed in log space:
+Each category's median is shrunk toward the market by ten pseudo-samples,
+`base = exp(w · log median(category) + (1 − w) · log median(market))` with `w = n / (n + 10)`, so a
+category of four tokens keeps 29% of its own voice and one of thirty keeps 75%.
 
-    base(category) = exp( w · log median(category) + (1 − w) · log median(market) )
+`fair value = TVL × base × exp(fitted adjustment)`, where the adjustment is a ridge fit on four
+things the snapshot can see: log TVL, age without a token, weekly growth and chain count.
 
-A category with four tokens keeps 29% of its own voice and 71% of the market's; one with thirty
-keeps 75%. The published range for a row is its category's own 25th–75th percentile — a claim about
-that category, not a symmetric band around the model's answer. The exception is stated on the row:
-under four measured tokens a percentile is arithmetic on an anecdote, so the range falls back to the
-market's p25–p75 and the row says so.
+## 3. Launch odds: the half the board used to leave out
 
-## 3. The adjustment terms, fitted not chosen
+A fair value times a probability is what a farm is actually buying. The probability starts from a
+**measured base rate** — of the protocols in this category in the snapshot, what share already trade
+— smoothed as `(live + 2) / (live + pre + 4)` so a category with two members cannot claim certainty.
+Three stated multipliers follow:
 
-The residual — a token's own log multiple minus its category's log base — is regressed on four
-things the snapshot can see:
+| lever | range | why |
+| --- | --- | --- |
+| age | 0.75×–1.35× | a protocol four years without a token is more likely to be preparing one than one listed last month |
+| size | 0.85×–1.25× | bigger protocols have more reason and more resources to launch |
+| growth | 0.80×–1.20× | a protocol whose TVL is being used is more likely to be preparing a launch than one that has been parked |
+| lane | 0.05×–0.55× | a curator's TVL is depositor money it manages, not its own; a derivative of a live asset, a bridge, an exchange or an issuance is unlikely to launch a second token |
 
-| term | raw unit |
-| --- | --- |
-| size | log10(TVL / $100m) |
-| age | log2(1 + days since first tracked / 365) |
-| growth | 7-day TVL change in percent, clamped to −50%…+120%, divided by 100 |
-| chains | log2(1 + chains the protocol runs on) |
+Growth moves the **odds**, never the fair value. Out of fold it did not predict the multiple, so
+giving it a multiplier on value would be pretending; but it does say whether a protocol is being used
+or has been parked, and that is a fact about a launch rather than about a price. It is bounded to
+±20% so one noisy week cannot decide a rank.
 
-Four features and 128 observations is a thin sample for ordinary least squares, and the columns are
-correlated, so the fit is ridge: features standardised with the training mean and deviation, and a
-penalty λ added to the diagonal of XᵀX before the normal equations are solved by Gaussian
-elimination with partial pivoting.
+The board's rank key is `expected = fair value × odds`, and both halves are columns, so a row that
+tops the board on a big fair value and thin odds shows both.
 
-Everything that could flatter the model is decided **out of fold**, and the fold is honest about the
-base too: for each of the five folds the category multiples are **re-measured on that fold's
-training tokens alone**, then the terms are fitted on those tokens and used to price the tokens the
-fold never saw. Without that, a held-out token's own multiple would help set its category's median
-and the model would be scored on a number it was allowed to see — the first version of this entry did
-exactly that and reported an error 8% better than the truth.
+## 4. Validation: three tests, and the terms lost
 
-Three decisions come out of that loop:
+The correction terms are chosen by 5-fold cross validation, with each fold re-measuring the category
+multiples on its own training protocols — the first version of this entry let a held-out token help
+set its own category median and reported an error 8% better than the truth.
 
-1. **λ**, over the grid 1, 4, 16, 64, 256. The winner here is λ = 4.
-2. **Which terms survive.** Starting from all four, a term is dropped when removing it improves the
-   out-of-fold error by more than 2%, and the search repeats until nothing improves. At 2% **none of
-   them can be dropped**: all four earn their place. (At a 1% threshold the search started flipping
-   between `size+age+chains` and `size+growth+chains` depending on the shrinkage prior — a sign it
-   was reading noise, not signal, so the threshold was raised and the instability is stated here
-   rather than hidden.)
-3. **Whether the terms are worth having at all.** The base-only model — the category median with no
-   correction, which is what a flat multiple does — has an out-of-fold mean absolute log error of
-   1.78 nats. The fitted terms reach 1.67, a 6.6% improvement, so they are kept; a gain under 2%
-   would have set every coefficient to zero and said so on the page.
+The chosen settings are then judged two more ways: **leave-one-out** (128 refits) and
+**walk-forward** (train on the oldest protocols, price the newer ones, four folds). A term is kept
+only if it improves **both** over the category-median baseline.
 
-| term | effect of +1 standard deviation |
-| --- | --- |
-| size | ×0.45 — big protocols trade at lower multiples of TVL |
-| age | ×0.93 — longer without a token trims it slightly |
-| growth | ×0.72 — last week's TVL growth does not buy a higher multiple |
-| chains | ×1.17 — breadth across chains does |
+| test | error (nats) | as a multiple |
+| --- | --- | --- |
+| category median alone (baseline) | 1.63 | ×5.1 |
+| 5-fold with the fitted terms | 1.67 | ×5.3 |
+| leave-one-out | 1.66 | ×5.3 |
+| walk-forward | 1.63 | ×5.1 |
 
-The size coefficient is the strongest and the least surprising: a $2.7bn vault is not priced like a
-$60m one. The growth coefficient is negative, which is the snapshot's own verdict — TVL that arrived
-last week did not arrive at a premium, and a board that rewarded it would be recommending the thing
-launches are usually priced against.
+The terms **lost**, in both tests, so they were dropped and the board uses the measured category
+median alone. That is the honest reading of this snapshot: TVL explains the *level* of a token, not
+its spread — and an entry that quietly kept four terms which do not generalise would be worth less
+than one that says so.
 
-## 4. What the model does not claim
+The published range is **conformal**, not a hope: `q` is the 50th percentile of `|log(actual /
+predicted)|` out of fold, the band is `expected × exp(±q)`, and the page reports the coverage it
+actually achieved (**50.8%** here, against the 50% the band promises).
 
-- **The error is large and it is reported.** Out of fold, the median ratio of actual to predicted
-  market cap is ×1.11 — the model under-prices by about a tenth — and the typical absolute error is
-  1.67 nats, about 5.3×. The multiple of TVL is a weak instrument; the page says so rather than
-  quoting an R² that would flatter it, and it does not apply a fudge factor to hide the bias.
-- **The range is honest, not generous.** 39% of held-out tokens fell inside the published p25–p75
-  band, against the 50% a percentile band implies. The band is not widened after the fact.
-- **No protocol name is special-cased.** Every figure follows from fields the snapshot carries.
-  There is no list of "likely airdrops" anywhere in the code.
+## 5. Farm economics: what the plan is worth, and whether it is worth doing
+
+Each plan is priced for a reference deposit, and the verdict is arithmetic rather than opinion:
+
+    expected airdrop = (deposit ÷ TVL) × 10% of fair value × odds   [deposit is adjustable on the page]
+    capital charge   = deposit × 8%/yr × hold days
+    net              = expected airdrop − gas − capital charge
+    verdict          = FARM if net > 0 and net/hour ≥ $50 · THIN if net > 0 · SKIP otherwise
+
+The three assumptions — a $50,000 reference deposit, a tenth of fair value assumed to reach depositors
+pro-rata, an eight percent annual charge on locked capital — are printed on the row and in the
+drawer, because they decide the verdict. At $50,000 most large vaults still come out **SKIP**: a fifty
+thousand dollar position in a $2.75bn vault is 0.002% of it, and the pro-rata airdrop does not cover
+the capital charge. The drawer also states the deposit at which the verdict turns **positive**, so
+"SKIP at $50,000" does not read as "never".
+
+Plans run in the order a person would do them: decide the chain → how this protocol is entered (a
+curator is not a venue; its vaults sit in a host lending market) → vet the contract or the transfer
+restrictions → size the position against the protocol's own liquidity → budget the exit → deposit →
+the operational rule that keeps it alive → hold → repeat → claim before withdrawing. Costs come from
+a gas table keyed by the chain the protocol runs on (Ethereum $27 in / $25 out, Base $0.50, Solana
+$0.02), steps that only read something cost $0, and a 60-day hold is a **wait**, not five minutes of
+work.
+
+## 6. What the page checks about itself
+
+The integrity strip is computed in the browser from the data the page was given, so a screenshot is
+evidence rather than a claim:
+
+- board order — ranks are 1..n and expected value never rises with rank;
+- watchlist — all 40 slugs present;
+- plans — every row carries 3–12 costed steps;
+- board hash — the sha256 of the board this page renders, printed in the footer;
+- lanes — the lane counts sum to the number of protocols in the snapshot.
+
+Two further views make the model auditable rather than rhetorical: **The board against the
+market**, which counts how many rows sit in each quarter of the market's own multiple distribution,
+and **Traded tokens (144)**, which lists the tokens the calibration is measured from with their real
+market caps and multiples. The scatter in the rail is that same yardstick drawn, with the selected
+row ringed.
+
+## 7. What this does not claim
+
+- **The error is large and it is reported as a multiple.** ×5 is what TVL buys you as a predictor of
+  market cap. The page says so instead of quoting an R².
 - **A recorded absence is not a fact.** A protocol that records no token may still have one its
-  record does not carry; the board prices what the record says, and the colophon says that too.
-- **This is not investment advice, and the ordering is not a signal.** It is a ranking of one
-  quantity — what a token would be worth at the market's own multiple for that protocol's TVL.
-
-## 5. What each row admits about itself
-
-Two fields exist so the board cannot pretend to more certainty than it has.
-
-**Confidence** combines the two things that decide whether a number means anything: how many tokens
-the category was measured on, and how far the fitted correction had to reach. A category of eight or
-more tokens with a correction inside ±1 nat is `high`; four or more inside ±1.6 nats is `medium`;
-anything thinner is `low`. Across the board that is 79 high, 25 medium and 94 low — nearly half the
-ranking sits in categories measured on three tokens or fewer, and the page says so rather than
-printing 196 confident-looking numbers.
-
-**Risk notes** are generated from the row's own fields, not written by hand:
-
-- TVL that grew more than 100% in a week is flagged as hot money — a launch priced off it is priced
-  off a spike.
-- TVL that fell more than 40% in a week is flagged the other way: the multiple is measured against a
-  peak that has already gone.
-- A protocol tracked under 180 days, or with no start date at all (the age term then falls back to
-  the 420-day assumption), is flagged.
-- Four or more chains is flagged as surface area: more places to hold a position, and one bridge
-  outage strands it.
-- TVL over $1bn is flagged as a watched launch, where allocations are usually capped.
-- A category measured on two tokens or fewer is flagged as mostly the market's number.
-
-## 6. The farm plans
-
-Every row carries 7–9 steps, each with a cost in dollars and either minutes of work or an explicit
-wait — a 60-day hold is a wait, not five minutes of activity, and the page says which is which.
-Steps that only read something (a contract, a chain list, a redemption queue) cost $0. The costs are
-not invented per row: they come from a gas table keyed by the chain the protocol actually runs on,
-because entering on Ethereum and entering on Solana are not the same decision.
-
-| chain | approve | enter | exit |
-| --- | --- | --- | --- |
-| Ethereum | $11 | $27 | $25 |
-| Arbitrum | $0.40 | $1.10 | $1.00 |
-| Base | $0.20 | $0.50 | $0.50 |
-| Polygon | $0.10 | $0.30 | $0.30 |
-| Solana | $0.00 | $0.02 | $0.02 |
-| BSC | $0.30 | $0.60 | $0.50 |
-
-A plan is also shaped by what the protocol *is*: a curator or an allocator does not run a deposit
-app of its own — its vaults sit inside a host lending market — so its plan says so and points at the
-vault, instead of inventing an interface that does not exist.
-
-A plan is shaped by the protocol's own size (a vault over $500m gets two tranches a week apart, so
-the deposit is not read as one opportunistic lump), by its age without a token (a protocol four
-years old gets a 60-day minimum hold, a younger one 90), by how many chains it runs on (bridging
-resets the deposit's age and doubles the gas), and by what kind of protocol it is: an RWA plan asks
-the issuer about the redemption queue, a lending plan asks which oracle the market reads and when it
-updates, a DEX plan asks whether the emissions are paid in the token the board is pricing.
-
-## 7. How to check any of this
-
-    node main.ts --input ../input/snapshot.json
-
-The program prints the protocol count, the watchlist coverage, the calibration sample size, the top
-five rows, and writes `board.json`, `data.js`, `dashboard/`, `screenshots/` and `dossier.json`. Two
-runs of the same snapshot write byte-identical files: no clock, no randomness, no network. The gate
-the entry must pass is re-checked by the program itself before it writes anything — monotone implied
-values, unique slugs, 3–12 farm steps of 20–600 characters, and all 40 watchlist slugs present — and
-the run fails loudly rather than writing a board the gate would refuse.
+  record does not carry; the board prices what the record says, and the lanes state what was refused
+  and why.
+- **The verdict is not advice.** It is the arithmetic of one deposit size and one allocation
+  assumption, printed with both.
+- **No protocol name is special-cased.** Every figure follows from fields the snapshot carries.
