@@ -21,7 +21,8 @@
     watchOnly: false,
     sort: 'rank',
     dir: 1,
-    slug: null
+    slug: null,
+    view: 'pretoken'
   };
 
   // ---------- formatting ----------
@@ -267,6 +268,16 @@
     });
     box.appendChild(watch);
 
+    var traded = el('button', 'chip', 'Traded tokens (' + D.live.length + ')');
+    traded.setAttribute('aria-pressed', String(state.view === 'traded'));
+    traded.addEventListener('click', function () {
+      state.view = state.view === 'traded' ? 'pretoken' : 'traded';
+      traded.setAttribute('aria-pressed', String(state.view === 'traded'));
+      renderStrap();
+      renderBoard();
+    });
+    box.appendChild(traded);
+
     var reset = el('button', 'chip', 'Reset');
     reset.addEventListener('click', function () {
       state.q = ''; state.category = 'all'; state.chain = 'all'; state.watchOnly = false;
@@ -442,6 +453,7 @@
   function renderBoard() {
     var board = $('board');
     board.innerHTML = '';
+    if (state.view === 'traded') { renderTraded(board); return; }
     var rows = visibleRows();
     $('count').textContent = num(rows.length) + ' of ' + num(D.rows.length) + ' rows';
 
@@ -517,6 +529,68 @@
     renderBoard();
   }
 
+  /**
+   * The other half of the board: the protocols whose token already trades, with the multiple the
+   * market actually pays for them. It is the same data the calibration is measured from, shown as a
+   * list rather than quoted as a statistic — a reader can check the model against its own yardstick.
+   */
+  function renderTraded(board) {
+    var q = state.q.trim().toLowerCase();
+    var rows = D.live.filter(function (l) {
+      if (state.category !== 'all' && (l.category || 'none') !== state.category) { return false; }
+      if (!q) { return true; }
+      return (l.name + ' ' + (l.category || '') + ' ' + (l.symbol || '')).toLowerCase().indexOf(q) !== -1;
+    }).sort(function (a, b) {
+      if (state.view === 'traded' && state.sort === 'rank') { return b.multiple - a.multiple; }
+      if (state.sort === 'name') { return a.name.localeCompare(b.name) * state.dir; }
+      if (state.sort === 'tvl_usd') { return (a.tvl_usd - b.tvl_usd) * state.dir; }
+      if (state.sort === 'mcap_usd') { return (a.mcap_usd - b.mcap_usd) * state.dir; }
+      return (a.multiple - b.multiple) * state.dir;
+    });
+
+    var count = $('count');
+    if (count) { count.textContent = num(rows.length) + ' traded of ' + num(D.live.length); }
+
+    var table = el('table', 'board-table');
+    var head = el('thead');
+    var hr = el('tr');
+    [['name', 'Protocol'], ['category', 'Category'], ['tvl_usd', 'TVL'], ['mcap_usd', 'Market cap'], ['multiple', 'Multiple of TVL']]
+      .forEach(function (pair) {
+        var mark = state.sort === pair[0] ? (state.dir === 1 ? '  ↑' : '  ↓') : '';
+        var th = el('th', pair[0] === 'name' || pair[0] === 'category' ? '' : 'num', pair[1] + mark);
+        th.addEventListener('click', function () {
+          state.sort = pair[0];
+          state.dir = state.sort === pair[0] && state.dir === 1 ? -1 : 1;
+          renderBoard();
+        });
+        hr.appendChild(th);
+      });
+    head.appendChild(hr);
+    table.appendChild(head);
+
+    var body = el('tbody');
+    rows.forEach(function (l) {
+      var tr = el('tr');
+      var name = el('td', 'name', l.name + (l.symbol ? ' · ' + l.symbol : ''));
+      name.title = l.slug;
+      tr.appendChild(name);
+      tr.appendChild(el('td', 'cat', l.category || '—'));
+      tr.appendChild(el('td', 'num', usd(l.tvl_usd)));
+      tr.appendChild(el('td', 'num', usd(l.mcap_usd)));
+      tr.appendChild(el('td', 'num', '×' + l.multiple.toFixed(2)));
+      body.appendChild(tr);
+    });
+    table.appendChild(body);
+    board.appendChild(table);
+
+    var note = el('p', 'terms');
+    note.textContent = 'These are the tokens the model is measured against: ' + D.calibration.measured +
+      ' protocols that already trade, median ×' + D.calibration.global.median.toFixed(2) +
+      ', p25 ×' + D.calibration.global.low.toFixed(2) + ', p75 ×' + D.calibration.global.high.toFixed(2) +
+      '. They are not ranked with the pre-token rows because their value is the market’s, not the model’s.';
+    board.appendChild(note);
+  }
+
   // ---------- the detail drawer ----------
 
   function openDetail(slug) {
@@ -556,7 +630,7 @@
       li.appendChild(el('div', 'meta', meta));
       list.appendChild(li);
     });
-    drawer.appendChild(list);
+    colA.appendChild(list);
 
 
     var wf = el('table', 'waterfall');
@@ -630,6 +704,7 @@
     if (params.get('category')) { state.category = params.get('category'); }
     if (params.get('chain')) { state.chain = params.get('chain'); }
     if (params.get('watch') === '1') { state.watchOnly = true; }
+    if (params.get('view') === 'traded') { state.view = 'traded'; }
     return params.get('slug');
   }
 
@@ -637,10 +712,20 @@
     if (event.key === 'Escape' && state.slug) { closeDetail(); }
   });
 
+  /** The header line follows the view, so a screenshot of either one explains itself. */
+  function renderStrap() {
+    var strap = document.querySelector('.strap');
+    if (!strap) { return; }
+    strap.textContent = state.view === 'traded'
+      ? 'The tokens that already trade, with the multiple the market actually pays for their TVL — the yardstick every pre-token row is measured against.'
+      : 'Protocols that record no token, ranked by what one would be worth if the market paid today\'s multiple for their TVL.';
+  }
+
   function boot() {
     renderFacts();
     renderRail();
     var slug = applyQuery();
+    renderStrap();
     renderControls();
     renderBoard();
     renderColophon();

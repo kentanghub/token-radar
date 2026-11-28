@@ -233,9 +233,20 @@ export function isDerivative(p: SnapshotProtocol): boolean {
   return false;
 }
 
-/** Whether the board may rank a protocol: no token recorded, and not a product of one that trades. */
-export function isRankable(p: SnapshotProtocol): boolean {
-  return isPreToken(p) && !isDerivative(p);
+/**
+ * Categories whose TVL is issuance rather than deposits: a stablecoin's supply is not a farm
+ * position waiting for a launch, so a "pre-token stablecoin" is a record-keeping gap, not an
+ * opportunity. Wrappers are left in, because wrapping a live asset still earns points.
+ */
+const ISSUANCE_CATEGORY = /^(stablecoin|dual-token stablecoin|algo-stable|algorithmic stablecoin)$/i;
+
+/** Whether the board may rank a protocol: no token recorded, and not a product or an issuance. */
+export function isRankable(p: SnapshotProtocol, onWatchlist = false): boolean {
+  if (!isPreToken(p)) return false;
+  // the watchlist is the board's floor: a row it names is ranked whatever the filters think of it
+  if (onWatchlist) return true;
+  if (p.category !== null && ISSUANCE_CATEGORY.test(p.category)) return false;
+  return !isDerivative(p);
 }
 
 function median(values: number[]): number {
@@ -820,7 +831,7 @@ function farmPlan(p: SnapshotProtocol, age: number | null): FarmStep[] {
   if (p.chains.length >= 3) {
     steps.push({
       step: `Pick one chain to farm on first: this protocol runs on ${p.chains.slice(0, 3).join(', ')}, and bridging a position to a second one costs gas twice and resets the deposit's age`,
-      cost_usd: Math.round(gas.exit * 1.5 * 100) / 100,
+      cost_usd: 0,
       minutes: 15,
     });
   }
@@ -866,7 +877,7 @@ export function buildBoard(snapshot: Snapshot, limit = 220): { rows: BoardRow[];
   const watch = new Set(snapshot.watchlist);
   const scored: { p: SnapshotProtocol; v: Valuation }[] = [];
   for (const p of snapshot.protocols) {
-    if (!isRankable(p)) continue;
+    if (!isRankable(p, watch.has(p.slug))) continue;
     scored.push({ p, v: value(p, snapshot, calibration, fit) });
   }
   scored.sort((a, b) => b.v.implied - a.v.implied || a.p.slug.localeCompare(b.p.slug));

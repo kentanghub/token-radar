@@ -16,8 +16,19 @@ rule, applied to every row, because the task makes the watchlist a floor and nev
   Bitfinex, Gemini)
 - a name ending in a version marker (`V2`, `v3`, `2.0`), which is a pool of the protocol it repeats
 
-Without that test the top of the board is Coinbase Bridge, WBTC, Bybit and Binance Bitcoin — bridged
-and custodial wrappers of assets that already trade. Those are the past, not the future.
+One more refusal applies to everything except a watchlist row: a **stablecoin issuance** — categories
+like `Stablecoin`, `Dual-Token Stablecoin`, `Algo-Stable` — is not ranked, because its TVL is coins
+printed rather than deposits waiting for a launch. The watchlist overrides every refusal, because the
+task makes it the board's floor: USDD is a dollar peg by any reading, but the house names it, so it
+is ranked, flagged `watchlist`, and its category (`CDP`) is stated rather than hidden.
+
+Without these tests the top of the board is Coinbase Bridge, WBTC, Bybit and Binance Bitcoin —
+bridged and custodial wrappers of assets that already trade. Those are the past, not the future.
+
+The other half of that separation is visible, not implied: the **Traded tokens** toggle switches the
+table to the 144 protocols whose token already trades, with their market cap and the multiple the
+market actually pays. It is the same data the calibration is measured from, shown as a sortable list
+rather than quoted as a statistic, so a reader can check the model against its own yardstick.
 
 758 protocols in, 342 record no token, 198 survive the refusal test and are ranked.
 
@@ -142,7 +153,9 @@ printing 198 confident-looking numbers.
 
 ## 6. The farm plans
 
-Every row carries 7–9 steps, each with a cost in dollars and a duration in minutes. The costs are
+Every row carries 7–9 steps, each with a cost in dollars and either minutes of work or an explicit
+wait — a 60-day hold is a wait, not five minutes of activity, and the page says which is which.
+Steps that only read something (a contract, a chain list, a redemption queue) cost $0. The costs are
 not invented per row: they come from a gas table keyed by the chain the protocol actually runs on,
 because entering on Ethereum and entering on Solana are not the same decision.
 
@@ -154,6 +167,10 @@ because entering on Ethereum and entering on Solana are not the same decision.
 | Polygon | $0.10 | $0.30 | $0.30 |
 | Solana | $0.00 | $0.02 | $0.02 |
 | BSC | $0.30 | $0.60 | $0.50 |
+
+A plan is also shaped by what the protocol *is*: a curator or an allocator does not run a deposit
+app of its own — its vaults sit inside a host lending market — so its plan says so and points at the
+vault, instead of inventing an interface that does not exist.
 
 A plan is shaped by the protocol's own size (a vault over $500m gets two tranches a week apart, so
 the deposit is not read as one opportunistic lump), by its age without a token (a protocol four

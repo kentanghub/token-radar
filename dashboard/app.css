@@ -416,7 +416,9 @@ table.board-table {
 .back { font-size: 11px; padding: 4px 9px; }
 
 /* The drawer is two columns: the plan beside the numbers, so neither is buried. */
-.shell.with-drawer { grid-template-columns: 0 minmax(0, 1fr) 486px; }
-.drawer-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; align-items: start; }
-.drawer-grid .steps { font-size: 11px; }
+.shell.with-drawer { grid-template-columns: 0 minmax(0, 1fr) 560px; }
+.drawer-grid { display: grid; grid-template-columns: 1.3fr 1fr; gap: 16px; align-items: start; }
+.drawer-grid .steps { font-size: 10.8px; line-height: 1.35; padding-left: 14px; }
+.drawer-grid .steps li { margin-bottom: 6px; }
+.drawer-grid .steps .meta { font-size: 9px; }
 @media (max-width: 1180px) { .drawer-grid { grid-template-columns: 1fr; } }
