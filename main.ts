@@ -15,7 +15,7 @@ import {
   copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync,
 } from 'node:fs';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { boardIssue, buildBoard, dataScript, parseSnapshot } from './lib/ledger.ts';
 import { buildDossier } from './vendor/makefun-board.ts';
 
@@ -46,13 +46,15 @@ const { rows, radar } = buildBoard(snapshot);
 
 // The page re-runs the model from dashboard/model.js. Load that same file here and check every row
 // against what the builder wrote: if the two disagree, the run fails rather than shipping a lie.
-const modelFile = join(here, 'dashboard', 'model.js');
-const modelSource = readFileSync(modelFile, 'utf8');
-const modelModule: NodeJS.Module = new (require('node:module').Module)(modelFile, module);
-modelModule.filename = modelFile;
-modelModule.paths = module.paths;
-modelModule._compile(modelSource, modelFile);
-const shared = modelModule.exports as { recompute: (rows: unknown) => { ok: number; total: number } };
+// Load the shared model through native ESM: dashboard/model.js exports via UMD, so import
+// its path as a file: URL. Node 22 strips types and handles ESM natively.
+const modelUrl = pathToFileURL(join(here, 'dashboard', 'model.js')).href;
+const modelMod = (await import(modelUrl)) as { default?: { recompute?: (rows: unknown) => { ok: number; total: number } }; recompute?: (rows: unknown) => { ok: number; total: number } };
+const shared = modelMod.recompute ? modelMod : (modelMod.default ?? (globalThis as unknown as { LedgerModel: { recompute: (rows: unknown) => { ok: number; total: number } } }).LedgerModel);
+if (!shared || typeof shared.recompute !== 'function') {
+  process.stderr.write('token radar: shared dashboard/model.js did not export recompute\n');
+  process.exit(1);
+}
 const rebuilt = shared.recompute(rows);
 if (rebuilt.ok !== rebuilt.total) {
   process.stderr.write(`token radar: the shared model reproduces only ${rebuilt.ok}/${rebuilt.total} rows\n`);
