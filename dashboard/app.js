@@ -716,25 +716,26 @@
     colA.appendChild(list);
 
     // --- the economics
-    colA.appendChild(el('h2', null, 'What it is worth · verdict ' + row.economics.verdict));
+    colB.appendChild(el('h2', null, 'What it is worth · verdict ' + economicsOf(row, state.capital).verdict));
     var econ = el('table', 'waterfall');
+    var live = economicsOf(row, state.capital);
     [
-      ['reference deposit', money(row.economics.capital_usd)],
-      ['× your share of TVL', (row.economics.capital_usd / row.tvl_usd * 100).toFixed(4) + '%'],
+      ['reference deposit', money(live.capital)],
+      ['× your share of TVL', (live.capital / row.tvl_usd * 100).toFixed(4) + '%'],
       ['× pool reaching depositors', (D.model.airdropPoolShare * 100).toFixed(0) + '% of fair value'],
       ['× launch odds', (row.launch_odds * 100).toFixed(0) + '%'],
-      ['= expected airdrop', money(row.economics.expected_airdrop_usd)],
-      ['− gas across the plan', '−' + money(row.economics.gas_usd)],
-      ['− capital charge (' + (D.model.capitalCharge * 100).toFixed(0) + '%/yr × ' + row.hold_days + 'd)', '−' + money(row.economics.capital_charge_usd)],
-      ['= net', money(row.economics.net_usd) + ' · ' + money(row.economics.net_per_hour) + '/hour'],
-      ['turns positive from', row.economics.breakeven_capital_usd ? usd(row.economics.breakeven_capital_usd) : 'no deposit reaches it']
+      ['= expected airdrop', money(live.expected)],
+      ['− gas across the plan', '−' + money(live.gas)],
+      ['− capital charge (' + (D.model.capitalCharge * 100).toFixed(0) + '%/yr × ' + row.hold_days + 'd)', '−' + money(live.charge)],
+      ['= net', money(live.net) + ' · ' + money(live.perHour) + '/hour'],
+      ['turns positive from', live.breakeven ? usd(live.breakeven) : 'no deposit reaches it']
     ].forEach(function (pair) {
       var tr = el('tr');
       tr.appendChild(el('td', null, pair[0]));
       tr.appendChild(el('td', 'num', pair[1]));
       econ.appendChild(tr);
     });
-    colA.appendChild(econ);
+    colB.appendChild(econ);
 
     // --- the value, with the odds spelled out
     colB.appendChild(el('h2', null, 'The number'));
