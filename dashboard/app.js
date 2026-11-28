@@ -29,7 +29,11 @@
   function usd(n) {
     if (n === null || n === undefined || !isFinite(n)) { return 'n/a'; }
     if (n >= 1e9) { return '$' + (n / 1e9).toFixed(2) + 'B'; }
-    if (n >= 1e6) { return '$' + (n / 1e6).toFixed(n >= 1e8 ? 0 : 1) + 'M'; }
+    if (n >= 1e6) {
+      // one decimal keeps near-tied ranks apart ($187.3M vs $187.0M) without printing noise ($913.0M)
+      var millions = (n / 1e6).toFixed(1).replace(/\.0$/, '');
+      return '$' + millions + 'M';
+    }
     if (n >= 1e3) { return '$' + Math.round(n / 1e3) + 'K'; }
     return '$' + Math.round(n);
   }
@@ -503,6 +507,16 @@
     board.setAttribute('aria-busy', 'false');
   }
 
+  /** Close the detail drawer and give the rail its column back. */
+  function closeDetail() {
+    state.slug = null;
+    var drawer = $('drawer');
+    drawer.hidden = true;
+    drawer.innerHTML = '';
+    document.querySelector('.shell').classList.remove('with-drawer');
+    renderBoard();
+  }
+
   // ---------- the detail drawer ----------
 
   function openDetail(slug) {
@@ -514,6 +528,11 @@
     drawer.hidden = false;
     document.querySelector('.shell').classList.add('with-drawer');
 
+    var head = el('div', 'drawer-head');
+    var back = el('button', 'chip back', '← Back to the ledger');
+    back.addEventListener('click', closeDetail);
+    head.appendChild(back);
+    drawer.appendChild(head);
     drawer.appendChild(el('h2', null, 'Detail'));
     drawer.appendChild(el('h3', null, row.name));
     var sub = el('div', 'sub');
@@ -521,11 +540,20 @@
       (row.chains.length > 3 ? ' +' + (row.chains.length - 3) : '');
     drawer.appendChild(sub);
 
-    drawer.appendChild(el('h2', null, 'Farm plan · ' + money(row.farm_cost_usd) + ' and ' + row.farm_minutes + ' min'));
+    var grid = el('div', 'drawer-grid');
+    var colA = el('div');
+    var colB = el('div');
+    grid.appendChild(colA);
+    grid.appendChild(colB);
+    drawer.appendChild(grid);
+
+    colA.appendChild(el('h2', null, 'Farm plan · ' + money(row.farm_cost_usd) + ' and ' + row.farm_minutes + ' min of work'));
     var list = el('ol', 'steps');
     row.farm_steps.forEach(function (s) {
       var li = el('li', null, s.step);
-      li.appendChild(el('div', 'meta', money(s.cost_usd) + ' · ' + s.minutes + ' min'));
+      var meta = money(s.cost_usd) + ' · ' + (s.minutes > 0 ? s.minutes + ' min of work' : 'no transaction');
+      if (s.wait_days) { meta += ' · then wait ' + s.wait_days + ' days'; }
+      li.appendChild(el('div', 'meta', meta));
       list.appendChild(li);
     });
     drawer.appendChild(list);
@@ -556,22 +584,22 @@
     range.appendChild(el('td', null, 'Category range (p25–p75)'));
     range.appendChild(el('td', 'num', usd(row.implied_low_usd) + ' – ' + usd(row.implied_high_usd)));
     wf.appendChild(range);
-    drawer.appendChild(wf);
+    colB.appendChild(wf);
 
-    drawer.appendChild(el('h2', null, 'How much to trust the number'));
+    colB.appendChild(el('h2', null, 'How much to trust the number'));
     var conf = el('p', 'terms');
     conf.innerHTML = '<span>' + row.confidence.toUpperCase() + '</span> · ' + row.confidence_basis +
       ' · published range ' + usd(row.implied_low_usd) + ' – ' + usd(row.implied_high_usd) + '.';
-    drawer.appendChild(conf);
+    colB.appendChild(conf);
     var notes = el('ul', 'steps');
     (row.risk_notes || []).forEach(function (note) { notes.appendChild(el('li', null, note)); });
-    drawer.appendChild(notes);
+    colB.appendChild(notes);
 
 
     var peers = D.live.filter(function (l) { return (l.category || 'none') === (row.category || 'none'); })
       .sort(function (a, b) { return b.multiple - a.multiple; }).slice(0, 4);
     if (peers.length) {
-      drawer.appendChild(el('h2', null, 'Tokens that already trade in ' + (row.category || 'this category')));
+      colB.appendChild(el('h2', null, 'Tokens that already trade in ' + (row.category || 'this category')));
       var tbl = el('table', 'waterfall');
       peers.forEach(function (p) {
         var tr = el('tr');
@@ -579,7 +607,7 @@
         tr.appendChild(el('td', 'num', '×' + p.multiple.toFixed(2) + ' · ' + usd(p.mcap_usd)));
         tbl.appendChild(tr);
       });
-      drawer.appendChild(tbl);
+      colB.appendChild(tbl);
     }
 
     renderBoard();
@@ -604,6 +632,10 @@
     if (params.get('watch') === '1') { state.watchOnly = true; }
     return params.get('slug');
   }
+
+  document.addEventListener('keydown', function (event) {
+    if (event.key === 'Escape' && state.slug) { closeDetail(); }
+  });
 
   function boot() {
     renderFacts();

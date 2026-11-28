@@ -139,6 +139,8 @@ export interface FarmStep {
   step: string;
   cost_usd: number;
   minutes: number;
+  /** Set when the step's requirement is elapsed time rather than work: a hold, an unbonding, a wait. */
+  wait_days?: number;
 }
 
 export interface BoardRow {
@@ -768,15 +770,17 @@ function farmPlan(p: SnapshotProtocol, age: number | null): FarmStep[] {
     });
   }
 
+  const holdDays = age !== null && age > 540 ? 60 : 90;
   steps.push({
-    step: `Keep the position open at least ${age !== null && age > 540 ? '60' : '90'} days; unstaking inside a month is the pattern most launch filters drop`,
+    step: `Keep the position open at least ${holdDays} days; unstaking inside a month is the pattern most launch filters drop, and the hold itself needs no transaction`,
     cost_usd: 0,
-    minutes: 5,
+    minutes: 0,
+    wait_days: holdDays,
   });
 
   if (category.includes('risk') || category.includes('allocator')) {
     steps.push({
-      step: `Ask the curator's channel for the vault's own points programme in writing before depositing, and keep the reply: curators often credit only wallets named in advance`,
+      step: `Read the vault contract on ${chain} before depositing: it is an ERC-4626 vault, so the whole position is approve(asset, vault, amount) then deposit(assets, receiver) — and the shares you receive are what any launch snapshot reads`,
       cost_usd: 0,
       minutes: 20,
     });
@@ -810,6 +814,7 @@ function farmPlan(p: SnapshotProtocol, age: number | null): FarmStep[] {
     step: `Record the deposit transaction hash and the date, then repeat the deposit once more after ${age !== null && age > 540 ? 'three' : 'two'} months so the wallet shows a pattern rather than a single visit`,
     cost_usd: gas.enter,
     minutes: 20,
+    wait_days: age !== null && age > 540 ? 90 : 60,
   });
 
   if (p.chains.length >= 3) {
@@ -846,9 +851,9 @@ function farmPlan(p: SnapshotProtocol, age: number | null): FarmStep[] {
     minutes: 5,
   });
   steps.push({
-    step: 'Set a reminder to withdraw within a week of any token announcement: claimed positions are usually snapshotted before the claim page opens',
-    cost_usd: 0,
-    minutes: 5,
+    step: `Before withdrawing, check whether the vault's own contract exposes a claim() or points() function: several curators accrue credit onchain rather than through a claim page, and a withdrawal that closes the position can forfeit it`,
+    cost_usd: Math.round(gas.exit * 0.4 * 100) / 100,
+    minutes: 10,
   });
 
   return steps;

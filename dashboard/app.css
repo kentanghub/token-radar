@@ -411,3 +411,12 @@ table.board-table {
 /* With a row open the rail steps aside: the table keeps its full width instead of truncating. */
 .shell.with-drawer { grid-template-columns: 0 minmax(0, 1fr) 344px; }
 .shell.with-drawer .rail { display: none; }
+
+.drawer-head { margin-bottom: 10px; }
+.back { font-size: 11px; padding: 4px 9px; }
+
+/* The drawer is two columns: the plan beside the numbers, so neither is buried. */
+.shell.with-drawer { grid-template-columns: 0 minmax(0, 1fr) 486px; }
+.drawer-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; align-items: start; }
+.drawer-grid .steps { font-size: 11px; }
+@media (max-width: 1180px) { .drawer-grid { grid-template-columns: 1fr; } }
