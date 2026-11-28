@@ -349,3 +349,15 @@ table.board-table {
   justify-content: space-between;
   gap: 24px;
 }
+
+/* ---------- the yardstick ---------- */
+
+.scatter { margin: 2px 0 10px; }
+.scatter svg { display: block; background: #fff; border: 1px solid var(--rule); }
+.scatter-cap {
+  font-size: 9.5px;
+  color: var(--ink-3);
+  line-height: 1.45;
+  margin-top: 4px;
+  font-family: var(--mono);
+}

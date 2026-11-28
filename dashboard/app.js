@@ -93,6 +93,12 @@
       'its sample count; the range under a value is that category’s 25th–75th percentile.'));
     rail.appendChild(details);
 
+    rail.appendChild(el('h2', null, 'The yardstick, drawn'));
+    var scatter = el('div', 'scatter');
+    scatter.id = 'scatter';
+    rail.appendChild(scatter);
+    renderScatter();
+
     var cal = el('ul', 'cal');
     var cats = Object.keys(D.calibration.byCategory).map(function (k) { return D.calibration.byCategory[k]; });
     cats.sort(function (a, b) { return b.samples - a.samples; });
@@ -143,10 +149,11 @@
     }
 
     var live = el('p', 'terms');
-    live.innerHTML = 'Yardstick: <span>' + num(D.live.length) + '</span> protocols already trade, median <span>×' +
+    live.innerHTML = 'Yardstick: <span>' + num(D.calibration.measured) + '</span> protocols already trade, median <span>×' +
       D.calibration.global.median.toFixed(2) + '</span>, largest <span>' +
       (D.live[0] ? D.live[0].name : '—') + '</span> at <span>' + usd(D.live[0] ? D.live[0].mcap_usd : 0) + '</span>.';
     rail.appendChild(live);
+
   }
 
   // ---------- controls ----------
@@ -208,6 +215,123 @@
     box.appendChild(count);
   }
 
+  // ---------- the model, per row ----------
+
+  /** The feature vector the model sees, rebuilt from the row so the page can show its work. */
+  function featureVector(row) {
+    var age = row.age_days === null ? D.model.unknownAgeDays : Math.max(row.age_days, 0);
+    var g = row.change_7d === null
+      ? 0
+      : Math.max(D.model.growthClampLow, Math.min(D.model.growthClampHigh, row.change_7d));
+    return [
+      Math.log(Math.max(row.tvl_usd, 1) / 1e8) / Math.LN10,
+      Math.log(1 + age / 365) / Math.LN2,
+      g / 100,
+      Math.log(1 + row.chains.length) / Math.LN2
+    ];
+  }
+
+  var FEATURE_NAMES = ['size', 'age', 'growth', 'chains'];
+  var FEATURE_UNITS = {
+    size: 'decades of TVL above $100m',
+    age: 'doublings of years without a token',
+    growth: 'weekly TVL change, in tenths',
+    chains: 'doublings of chains'
+  };
+
+  /** Each fitted term's multiplier for this row, and the z it was applied at. */
+  function rowTerms(row) {
+    var P = D.fit.params;
+    var x = featureVector(row);
+    var terms = [];
+    for (var i = 0; i < x.length; i++) {
+      var z = (x[i] - P.means[i]) / P.sds[i];
+      terms.push({ name: FEATURE_NAMES[i], z: z, factor: Math.exp(z * P.beta[i]), units: FEATURE_UNITS[FEATURE_NAMES[i]] });
+    }
+    return { terms: terms, intercept: Math.exp(P.intercept) };
+  }
+
+  function termLabel(t) {
+    return '× ' + t.name + ' (' + t.z.toFixed(1) + ' sd of ' + t.units + ')';
+  }
+
+  // ---------- the yardstick, drawn ----------
+
+  /**
+   * Every token the snapshot already carries, plotted: TVL across, market cap per dollar of TVL up.
+   * The dashed line is the market's median multiple; the amber dot is the row you have open, priced
+   * by the same model. It is the board's own claim, drawn as a picture.
+   */
+  function renderScatter() {
+    var host = $('scatter');
+    if (!host) { return; }
+    host.innerHTML = '';
+    var W = 196;
+    var H = 108;
+    var pad = 4;
+    var pts = D.live.filter(function (l) { return l.tvl_usd > 0 && l.multiple > 0; });
+    if (!pts.length) { return; }
+    var xs = pts.map(function (l) { return Math.log(l.tvl_usd) / Math.LN10; });
+    var ys = pts.map(function (l) { return Math.log(l.multiple) / Math.LN10; });
+    var xMin = Math.min.apply(null, xs);
+    var xMax = Math.max.apply(null, xs);
+    var yMin = Math.min.apply(null, ys);
+    var yMax = Math.max.apply(null, ys);
+    var sx = function (v) { return pad + ((v - xMin) / (xMax - xMin || 1)) * (W - pad * 2); };
+    var sy = function (v) { return H - pad - ((v - yMin) / (yMax - yMin || 1)) * (H - pad * 2); };
+
+    var ns = 'http://www.w3.org/2000/svg';
+    var svg = document.createElementNS(ns, 'svg');
+    svg.setAttribute('viewBox', '0 0 ' + W + ' ' + H);
+    svg.setAttribute('width', '100%');
+    svg.setAttribute('height', String(H));
+    svg.setAttribute('role', 'img');
+    svg.setAttribute('aria-label', 'market cap per dollar of TVL against TVL, for the tokens the snapshot already carries');
+
+    var medianY = sy(Math.log(D.calibration.global.median) / Math.LN10);
+    var rule = document.createElementNS(ns, 'line');
+    rule.setAttribute('x1', pad);
+    rule.setAttribute('x2', W - pad);
+    rule.setAttribute('y1', medianY);
+    rule.setAttribute('y2', medianY);
+    rule.setAttribute('stroke', '#9c5c12');
+    rule.setAttribute('stroke-dasharray', '3 3');
+    rule.setAttribute('stroke-width', '0.8');
+    rule.setAttribute('opacity', '0.7');
+    svg.appendChild(rule);
+
+    pts.forEach(function (l, i) {
+      var c = document.createElementNS(ns, 'circle');
+      c.setAttribute('cx', sx(xs[i]).toFixed(1));
+      c.setAttribute('cy', sy(ys[i]).toFixed(1));
+      c.setAttribute('r', '1.5');
+      c.setAttribute('fill', '#16233a');
+      c.setAttribute('opacity', '0.42');
+      var title = document.createElementNS(ns, 'title');
+      title.textContent = l.name + ' — ' + usd(l.mcap_usd) + ' on ' + usd(l.tvl_usd) + ' TVL, ×' + l.multiple.toFixed(2);
+      c.appendChild(title);
+      svg.appendChild(c);
+    });
+
+    var row = D.rows.filter(function (r) { return r.slug === state.slug; })[0];
+    if (row && row.tvl_usd > 0) {
+      var dot = document.createElementNS(ns, 'circle');
+      dot.setAttribute('cx', sx(Math.log(row.tvl_usd) / Math.LN10).toFixed(1));
+      dot.setAttribute('cy', sy(Math.log(row.multiple_used) / Math.LN10).toFixed(1));
+      dot.setAttribute('r', '3.4');
+      dot.setAttribute('fill', 'none');
+      dot.setAttribute('stroke', '#9c5c12');
+      dot.setAttribute('stroke-width', '1.6');
+      svg.appendChild(dot);
+    }
+
+    host.appendChild(svg);
+    var cap = el('div', 'scatter-cap');
+    cap.textContent = 'TVL → · multiple ↑ · dashed line: market median ×' + D.calibration.global.median.toFixed(2) +
+      (row ? ' · ring: ' + row.name : '');
+    host.appendChild(cap);
+  }
+
   // ---------- the board ----------
 
   function visibleRows() {
@@ -252,7 +376,8 @@
     var head = el('thead');
     var hr = el('tr');
     COLUMNS.forEach(function (c) {
-      var th = el('th', c.cls || '', c.label);
+      var mark = state.sort === c.key ? (state.dir === 1 ? '  ↑' : '  ↓') : '';
+      var th = el('th', c.cls || '', c.label + mark);
       th.addEventListener('click', function () {
         if (state.sort === c.key) { state.dir = -state.dir; } else { state.sort = c.key; state.dir = c.cls === 'num' ? -1 : 1; }
         renderBoard();
@@ -291,6 +416,7 @@
       tr.appendChild(el('td', 'num', r.age_days === null ? 'unknown' : Math.round(r.age_days / 30) + ' mo'));
 
       var valueCell = el('td', 'num');
+      valueCell.title = 'range ' + usd(r.implied_low_usd) + ' – ' + usd(r.implied_high_usd) + ' (category p25–p75)';
       valueCell.appendChild(el('span', 'value', usd(r.implied_value_usd)));
       tr.appendChild(valueCell);
 
@@ -322,12 +448,15 @@
 
     var wf = el('table', 'waterfall');
     var base = parseFloat((row.multiple_basis.match(/base ×([0-9.]+)/) || [0, '0'])[1]);
+    var terms = rowTerms(row);
     var lines = [
       ['TVL', usd(row.tvl_usd)],
-      ['× ' + (row.category || 'market') + ' base multiple, measured on live tokens', '×' + base.toFixed(2)],
-      ['× fitted adjustment (size, age, growth, chains)', '×' + (row.multiple_used / (base || 1)).toFixed(2)],
-      ['= multiple applied', '×' + row.multiple_used.toFixed(2)]
+      [(row.category || 'market') + ' base multiple, measured on live tokens', '×' + base.toFixed(2)]
     ];
+    terms.terms.forEach(function (t) {
+      lines.push([termLabel(t), '×' + t.factor.toFixed(2)]);
+    });
+    lines.push(['multiple applied', '×' + row.multiple_used.toFixed(2)]);
     lines.forEach(function (pair) {
       var tr = el('tr');
       tr.appendChild(el('td', null, pair[0]));
@@ -368,6 +497,7 @@
     }
 
     renderBoard();
+    renderScatter();
   }
 
   // ---------- colophon ----------

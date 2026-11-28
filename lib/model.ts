@@ -174,7 +174,11 @@ export interface RadarData {
   floor_usd: number;
   model: ModelTerms;
   calibration: CalibrationTable;
-  fit: { effects: TermEffect[]; report: FitReport };
+  fit: {
+    effects: TermEffect[];
+    report: FitReport;
+    params: { means: number[]; sds: number[]; beta: number[]; intercept: number };
+  };
   rows: BoardRow[];
   live: LiveRow[];
   coverage: { watchlist: number; covered: number; early: number };
@@ -566,20 +570,20 @@ function farmPlan(p: SnapshotProtocol, age: number | null): FarmStep[] {
   const steps: FarmStep[] = [];
 
   steps.push({
-    step: `Open the protocol's own app on ${chain} and connect a fresh wallet that holds no history of farming other launches`,
+    step: `Open ${p.name}'s own app on ${chain} and connect a fresh wallet that holds no history of farming other launches`,
     cost_usd: gas.approve,
     minutes: 10,
   });
 
   if (size === 'large') {
     steps.push({
-      step: `Deposit into the deepest vault on ${chain} in two tranches a week apart, so the deposit is not read as one opportunistic lump (~$${gas.enter} of ${chain} gas each time)`,
+      step: `Deposit into ${p.name}'s deepest vault on ${chain} in two tranches a week apart, so the deposit is not read as one opportunistic lump (~$${gas.enter} of ${chain} gas each time)`,
       cost_usd: Math.round(gas.enter * 2 * 100) / 100,
       minutes: 45,
     });
   } else {
     steps.push({
-      step: `Deposit a small first position into the main pool on ${chain}, sized to the pool's own liquidity so the entry does not move its rate (~$${gas.enter} of ${chain} gas)`,
+      step: `Deposit a small first position into ${p.name}'s main pool on ${chain}, sized to the pool's own liquidity so the entry does not move its rate (~$${gas.enter} of ${chain} gas)`,
       cost_usd: gas.enter,
       minutes: 35,
     });
@@ -730,7 +734,11 @@ export function buildBoard(snapshot: Snapshot, limit = 220): { rows: BoardRow[];
     floor_usd: snapshot.floor_usd,
     model: TERMS,
     calibration,
-    fit: { effects: termEffects(fit), report },
+    fit: {
+      effects: termEffects(fit),
+      report,
+      params: { means: fit.means, sds: fit.sds, beta: fit.beta, intercept: fit.intercept },
+    },
     rows,
     live,
     coverage: { watchlist: snapshot.watchlist.length, covered, early: rows.length - covered },
