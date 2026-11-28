@@ -1,0 +1,8 @@
+{
+  "name": "token-radar",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Pre-Token Ledger — a token radar for make.fun token-radar-01",
+  "license": "MIT"
+}

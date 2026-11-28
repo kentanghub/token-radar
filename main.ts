@@ -10,7 +10,7 @@
 // captures) and /output/dossier.json (the summary the judge reads, built by the vendored library).
 
 import { createHash } from 'node:crypto';
-import { createRequire } from 'node:module';
+
 import {
   copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync,
 } from 'node:fs';
@@ -46,8 +46,13 @@ const { rows, radar } = buildBoard(snapshot);
 
 // The page re-runs the model from dashboard/model.js. Load that same file here and check every row
 // against what the builder wrote: if the two disagree, the run fails rather than shipping a lie.
-const require_ = createRequire(import.meta.url);
-const shared = require_(join(here, 'dashboard', 'model.js'));
+// Evaluated rather than imported, because the file is a plain browser script (UMD) and this package
+// is ESM: a CommonJS require would refuse it, and a dynamic import would treat it as a module.
+const modelBox: { module: { exports: unknown } } = { module: { exports: {} } };
+new Function('module', 'globalThis', readFileSync(join(here, 'dashboard', 'model.js'), 'utf8'))(
+  modelBox.module, globalThis,
+);
+const shared = modelBox.module.exports as { recompute: (rows: unknown) => { ok: number; total: number } };
 const rebuilt = shared.recompute(rows);
 if (rebuilt.ok !== rebuilt.total) {
   process.stderr.write(`token radar: the shared model reproduces only ${rebuilt.ok}/${rebuilt.total} rows\n`);
