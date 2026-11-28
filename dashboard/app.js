@@ -1,0 +1,411 @@
+// Pre-Token Ledger — the page's whole behaviour, in one file, with no network and no framework.
+//
+// It reads window.RADAR (written beside dashboard/ by main.ts) and renders: the masthead facts, the
+// model rail (the calibration the value model measured and the terms it applied), a sortable and
+// filterable board, and a detail drawer with the row's own waterfall and farm plan.
+//
+// Three query parameters make a capture reproducible: ?slug=<slug> opens a detail view, ?category=
+// and ?q= pre-apply filters, and ?watch=1 shows only the watchlist. The screenshots in the entry are
+// taken with them, so each capture is the same page a reader gets.
+(function () {
+  'use strict';
+
+  var D = window.RADAR;
+  if (!D) { return; }
+  var $ = function (id) { return document.getElementById(id); };
+
+  var state = {
+    q: '',
+    category: 'all',
+    chain: 'all',
+    watchOnly: false,
+    sort: 'rank',
+    dir: 1,
+    slug: null
+  };
+
+  // ---------- formatting ----------
+
+  function usd(n) {
+    if (n === null || n === undefined || !isFinite(n)) { return 'n/a'; }
+    if (n >= 1e9) { return '$' + (n / 1e9).toFixed(2) + 'B'; }
+    if (n >= 1e6) { return '$' + (n / 1e6).toFixed(n >= 1e8 ? 0 : 1) + 'M'; }
+    if (n >= 1e3) { return '$' + Math.round(n / 1e3) + 'K'; }
+    return '$' + Math.round(n);
+  }
+
+  function pct(n) {
+    if (n === null || n === undefined) { return '—'; }
+    return (n > 0 ? '+' : '') + n.toFixed(1) + '%';
+  }
+
+  function num(n) { return n.toLocaleString('en-US'); }
+
+  function el(tag, cls, text) {
+    var node = document.createElement(tag);
+    if (cls) { node.className = cls; }
+    if (text !== undefined && text !== null) { node.textContent = String(text); }
+    return node;
+  }
+
+  // ---------- masthead ----------
+
+  function renderFacts() {
+    var facts = $('facts');
+    var covered = D.coverage.covered;
+    var total = D.coverage.watchlist;
+    var biggest = D.rows[0];
+    var data = [
+      ['Snapshot', D.as_of],
+      ['Watchlist covered', covered + ' / ' + total],
+      ['Rows ranked', num(D.rows.length)],
+      ['Market multiple', '×' + D.calibration.global.median.toFixed(2)]
+    ];
+    data.forEach(function (pair) {
+      var wrap = el('div');
+      wrap.appendChild(el('dt', null, pair[0]));
+      wrap.appendChild(el('dd', null, pair[1]));
+      facts.appendChild(wrap);
+    });
+    if (biggest) { document.title = 'Pre-Token Ledger — ' + biggest.name + ' tops the board at ' + usd(biggest.implied_value_usd); }
+  }
+
+  // ---------- the model rail ----------
+
+  function renderRail() {
+    var rail = $('rail');
+    rail.appendChild(el('h2', null, 'The value model'));
+
+    var formula = el('div', 'formula');
+    formula.textContent =
+      'implied = tvl\n' +
+      '  × base multiple (measured)\n' +
+      '  × exp(adjustment) (fitted)\n' +
+      'range = p25 … p75 of category';
+    rail.appendChild(formula);
+
+    var details = el('details');
+    var summary = el('summary', null, 'Why these multiples');
+    details.appendChild(summary);
+    details.appendChild(el('p', null,
+      D.calibration.measured + ' protocols in the snapshot already trade, so the market’s multiple of TVL is ' +
+      'measured from them, not assumed. Each category keeps its own median, shrunk toward the whole market by ' +
+      'its sample count; the range under a value is that category’s 25th–75th percentile.'));
+    rail.appendChild(details);
+
+    var cal = el('ul', 'cal');
+    var cats = Object.keys(D.calibration.byCategory).map(function (k) { return D.calibration.byCategory[k]; });
+    cats.sort(function (a, b) { return b.samples - a.samples; });
+    var max = Math.max.apply(null, cats.map(function (c) { return c.median; }).concat([D.calibration.global.median]));
+    cats.slice(0, 7).forEach(function (c) {
+      var li = el('li');
+      var left = el('div');
+      left.appendChild(el('span', 'cat', c.category));
+      left.appendChild(el('span', 'n', ' · ' + c.samples + ' tokens'));
+      li.appendChild(left);
+      li.appendChild(el('span', 'x', '×' + c.median.toFixed(2)));
+      var bar = el('div', 'bar');
+      var fill = el('i');
+      fill.style.width = Math.max(3, Math.round((c.median / max) * 100)) + '%';
+      bar.appendChild(fill);
+      li.appendChild(bar);
+      cal.appendChild(li);
+    });
+    rail.appendChild(cal);
+
+    var terms = el('p', 'terms');
+    terms.innerHTML = 'Each category’s median is shrunk toward the market by <span>' + D.model.shrinkagePriors +
+      '</span> pseudo-samples · growth clamped <span>' + D.model.growthClampLow + '%</span> to <span>' +
+      D.model.growthClampHigh + '%</span> · a protocol with no start date is priced as <span>' +
+      D.model.unknownAgeDays + 'd</span> old. A row’s range is its category’s 25th–75th percentile, not a promise.';
+    rail.appendChild(terms);
+
+    if (D.fit && D.fit.report && D.fit.report.holdout) {
+      rail.appendChild(el('h2', null, 'Fitted terms'));
+      var fx = el('ul', 'cal');
+      D.fit.effects.forEach(function (e) {
+        var li = el('li');
+        li.appendChild(el('span', 'cat', e.name));
+        li.appendChild(el('span', 'x', '×' + (e.factor || 1).toFixed(2)));
+        li.appendChild(el('span', 'n', e.statement));
+        fx.appendChild(li);
+      });
+      rail.appendChild(fx);
+
+      var r = D.fit.report;
+      var fit = el('p', 'terms');
+      fit.innerHTML = (r.termsKept ? 'Terms kept' : 'Terms dropped: they did not beat the base') +
+        ' — ' + r.folds + '-fold out-of-fold error <span>' + r.maeLog.toFixed(2) + '</span> nats against ' +
+        '<span>' + r.baseMaeLog.toFixed(2) + '</span> for the base alone (<span>' + r.gainPct.toFixed(0) + '%</span> better), λ <span>' +
+        r.lambda + '</span>. Median actual/predicted <span>×' + r.medianRatio.toFixed(2) + '</span>; the published range held ' +
+        '<span>' + r.coverage.toFixed(0) + '%</span> of them, against the 50% a p25–p75 band implies.';
+      rail.appendChild(fit);
+    }
+
+    var live = el('p', 'terms');
+    live.innerHTML = 'Yardstick: <span>' + num(D.live.length) + '</span> protocols already trade, median <span>×' +
+      D.calibration.global.median.toFixed(2) + '</span>, largest <span>' +
+      (D.live[0] ? D.live[0].name : '—') + '</span> at <span>' + usd(D.live[0] ? D.live[0].mcap_usd : 0) + '</span>.';
+    rail.appendChild(live);
+  }
+
+  // ---------- controls ----------
+
+  function renderControls() {
+    var box = $('controls');
+
+    var searchLabel = el('label', null, 'Search');
+    box.appendChild(searchLabel);
+    var search = el('input');
+    search.type = 'search';
+    search.placeholder = 'protocol, slug or chain';
+    search.value = state.q;
+    search.addEventListener('input', function () { state.q = search.value; renderBoard(); });
+    box.appendChild(search);
+
+    var catLabel = el('label', null, 'Category');
+    box.appendChild(catLabel);
+    var cat = el('select');
+    var cats = Object.keys(D.calibration.byCategory).sort();
+    cat.appendChild(new Option('all categories', 'all'));
+    cats.forEach(function (c) { cat.appendChild(new Option(c, c)); });
+    cat.value = state.category;
+    cat.addEventListener('change', function () { state.category = cat.value; renderBoard(); });
+    box.appendChild(cat);
+
+    var chainLabel = el('label', null, 'Chain');
+    box.appendChild(chainLabel);
+    var chains = {};
+    D.rows.forEach(function (r) { r.chains.forEach(function (c) { chains[c] = (chains[c] || 0) + 1; }); });
+    var chain = el('select');
+    chain.appendChild(new Option('any chain', 'all'));
+    Object.keys(chains).sort(function (a, b) { return chains[b] - chains[a]; }).slice(0, 18)
+      .forEach(function (c) { chain.appendChild(new Option(c + ' (' + chains[c] + ')', c)); });
+    chain.value = state.chain;
+    chain.addEventListener('change', function () { state.chain = chain.value; renderBoard(); });
+    box.appendChild(chain);
+
+    var watch = el('button', 'chip', 'Watchlist only');
+    watch.setAttribute('aria-pressed', String(state.watchOnly));
+    watch.addEventListener('click', function () {
+      state.watchOnly = !state.watchOnly;
+      watch.setAttribute('aria-pressed', String(state.watchOnly));
+      renderBoard();
+    });
+    box.appendChild(watch);
+
+    var reset = el('button', 'chip', 'Reset');
+    reset.addEventListener('click', function () {
+      state.q = ''; state.category = 'all'; state.chain = 'all'; state.watchOnly = false;
+      search.value = ''; cat.value = 'all'; chain.value = 'all';
+      watch.setAttribute('aria-pressed', 'false');
+      renderBoard();
+    });
+    box.appendChild(reset);
+
+    var count = el('div', 'count');
+    count.id = 'count';
+    box.appendChild(count);
+  }
+
+  // ---------- the board ----------
+
+  function visibleRows() {
+    var q = state.q.trim().toLowerCase();
+    var rows = D.rows.filter(function (r) {
+      if (state.watchOnly && !r.on_watchlist) { return false; }
+      if (state.category !== 'all' && (r.category || 'none') !== state.category) { return false; }
+      if (state.chain !== 'all' && r.chains.indexOf(state.chain) === -1) { return false; }
+      if (!q) { return true; }
+      return (r.name + ' ' + r.slug + ' ' + (r.category || '') + ' ' + r.chains.join(' ')).toLowerCase().indexOf(q) !== -1;
+    });
+    var key = state.sort;
+    rows.sort(function (a, b) {
+      var av = a[key], bv = b[key];
+      if (typeof av === 'string' || typeof bv === 'string') {
+        return String(av).localeCompare(String(bv)) * state.dir;
+      }
+      if (av === bv) { return a.rank - b.rank; }
+      return (av > bv ? 1 : -1) * state.dir;
+    });
+    return rows;
+  }
+
+  var COLUMNS = [
+    { key: 'rank', label: '#', cls: 'num' },
+    { key: 'name', label: 'Protocol' },
+    { key: 'category', label: 'Category' },
+    { key: 'tvl_usd', label: 'TVL', cls: 'num' },
+    { key: 'change_7d', label: '7d', cls: 'num' },
+    { key: 'age_days', label: 'No token for', cls: 'num' },
+    { key: 'implied_value_usd', label: 'Implied value', cls: 'num' },
+    { key: 'farm_cost_usd', label: 'Farm cost / time', cls: 'num' }
+  ];
+
+  function renderBoard() {
+    var board = $('board');
+    board.innerHTML = '';
+    var rows = visibleRows();
+    $('count').textContent = num(rows.length) + ' of ' + num(D.rows.length) + ' rows';
+
+    var table = el('table', 'board-table');
+    var head = el('thead');
+    var hr = el('tr');
+    COLUMNS.forEach(function (c) {
+      var th = el('th', c.cls || '', c.label);
+      th.addEventListener('click', function () {
+        if (state.sort === c.key) { state.dir = -state.dir; } else { state.sort = c.key; state.dir = c.cls === 'num' ? -1 : 1; }
+        renderBoard();
+      });
+      hr.appendChild(th);
+    });
+    head.appendChild(hr);
+    table.appendChild(head);
+
+    var body = el('tbody');
+    rows.forEach(function (r) {
+      var tr = el('tr');
+      if (r.slug === state.slug) { tr.className = 'selected'; }
+      tr.addEventListener('click', function () { openDetail(r.slug); });
+
+      tr.appendChild(el('td', 'rank', r.rank));
+
+      var nameCell = el('td', 'name');
+      nameCell.textContent = r.name;
+      nameCell.title = r.slug;
+      tr.appendChild(nameCell);
+
+      var catCell = el('td', 'cat');
+      catCell.appendChild(el('span', 'tag ' + (r.on_watchlist ? 'watch' : 'early'), r.on_watchlist ? 'watchlist' : 'early'));
+      catCell.appendChild(document.createTextNode(' ' + (r.category || '—')));
+      tr.appendChild(catCell);
+
+      tr.appendChild(el('td', 'num', usd(r.tvl_usd)));
+
+      var d7 = el('td', 'num');
+      if (r.change_7d !== null) {
+        d7.appendChild(el('span', 'tag ' + (r.change_7d >= 0 ? 'up' : 'down'), pct(r.change_7d)));
+      } else { d7.textContent = '—'; }
+      tr.appendChild(d7);
+
+      tr.appendChild(el('td', 'num', r.age_days === null ? 'unknown' : Math.round(r.age_days / 30) + ' mo'));
+
+      var valueCell = el('td', 'num');
+      valueCell.appendChild(el('span', 'value', usd(r.implied_value_usd)));
+      tr.appendChild(valueCell);
+
+      tr.appendChild(el('td', 'num cost', '$' + r.farm_cost_usd + ' · ' + (r.farm_minutes / 60).toFixed(1) + 'h'));
+      body.appendChild(tr);
+    });
+    table.appendChild(body);
+    board.appendChild(table);
+    board.setAttribute('aria-busy', 'false');
+  }
+
+  // ---------- the detail drawer ----------
+
+  function openDetail(slug) {
+    state.slug = slug;
+    var row = D.rows.filter(function (r) { return r.slug === slug; })[0];
+    if (!row) { return; }
+    var drawer = $('drawer');
+    drawer.innerHTML = '';
+    drawer.hidden = false;
+    document.querySelector('.shell').classList.add('with-drawer');
+
+    drawer.appendChild(el('h2', null, 'Detail'));
+    drawer.appendChild(el('h3', null, row.name));
+    var sub = el('div', 'sub');
+    sub.textContent = row.slug + ' · ' + (row.category || 'no category') + ' · ' + row.chains.slice(0, 3).join(', ') +
+      (row.chains.length > 3 ? ' +' + (row.chains.length - 3) : '');
+    drawer.appendChild(sub);
+
+    var wf = el('table', 'waterfall');
+    var base = parseFloat((row.multiple_basis.match(/base ×([0-9.]+)/) || [0, '0'])[1]);
+    var lines = [
+      ['TVL', usd(row.tvl_usd)],
+      ['× ' + (row.category || 'market') + ' base multiple, measured on live tokens', '×' + base.toFixed(2)],
+      ['× fitted adjustment (size, age, growth, chains)', '×' + (row.multiple_used / (base || 1)).toFixed(2)],
+      ['= multiple applied', '×' + row.multiple_used.toFixed(2)]
+    ];
+    lines.forEach(function (pair) {
+      var tr = el('tr');
+      tr.appendChild(el('td', null, pair[0]));
+      tr.appendChild(el('td', 'num', pair[1]));
+      wf.appendChild(tr);
+    });
+    var total = el('tr', 'total');
+    total.appendChild(el('td', null, 'Implied value'));
+    total.appendChild(el('td', 'num', usd(row.implied_value_usd)));
+    wf.appendChild(total);
+    var range = el('tr');
+    range.appendChild(el('td', null, 'Category range (p25–p75)'));
+    range.appendChild(el('td', 'num', usd(row.implied_low_usd) + ' – ' + usd(row.implied_high_usd)));
+    wf.appendChild(range);
+    drawer.appendChild(wf);
+
+    drawer.appendChild(el('h2', null, 'Farm plan · $' + row.farm_cost_usd + ' and ' + row.farm_minutes + ' min'));
+    var list = el('ol', 'steps');
+    row.farm_steps.forEach(function (s) {
+      var li = el('li', null, s.step);
+      li.appendChild(el('div', 'meta', '$' + s.cost_usd + ' · ' + s.minutes + ' min'));
+      list.appendChild(li);
+    });
+    drawer.appendChild(list);
+
+    var peers = D.live.filter(function (l) { return (l.category || 'none') === (row.category || 'none'); })
+      .sort(function (a, b) { return b.multiple - a.multiple; }).slice(0, 4);
+    if (peers.length) {
+      drawer.appendChild(el('h2', null, 'Tokens that already trade in ' + (row.category || 'this category')));
+      var tbl = el('table', 'waterfall');
+      peers.forEach(function (p) {
+        var tr = el('tr');
+        tr.appendChild(el('td', null, p.name + (p.symbol ? ' (' + p.symbol + ')' : '')));
+        tr.appendChild(el('td', 'num', '×' + p.multiple.toFixed(2) + ' · ' + usd(p.mcap_usd)));
+        tbl.appendChild(tr);
+      });
+      drawer.appendChild(tbl);
+    }
+
+    renderBoard();
+  }
+
+  // ---------- colophon ----------
+
+  function renderColophon() {
+    var foot = $('colophon');
+    foot.appendChild(el('span', null, 'Snapshot ' + D.as_of + ' · ' + D.source));
+    foot.appendChild(el('span', null, 'Values are this board’s own claim, not a promise: a protocol that records no token may still have one its record does not carry.'));
+  }
+
+  // ---------- boot ----------
+
+  function applyQuery() {
+    var params = new URLSearchParams(window.location.search);
+    if (params.get('q')) { state.q = params.get('q'); }
+    if (params.get('category')) { state.category = params.get('category'); }
+    if (params.get('chain')) { state.chain = params.get('chain'); }
+    if (params.get('watch') === '1') { state.watchOnly = true; }
+    return params.get('slug');
+  }
+
+  function boot() {
+    renderFacts();
+    renderRail();
+    var slug = applyQuery();
+    renderControls();
+    renderBoard();
+    renderColophon();
+    // keep the controls in step with a query that pre-filtered the board
+    var search = document.querySelector('input[type="search"]');
+    if (search) { search.value = state.q; }
+    var selects = document.querySelectorAll('.controls select');
+    if (selects[0]) { selects[0].value = state.category; }
+    if (selects[1]) { selects[1].value = state.chain; }
+    var watch = document.querySelector('.chip');
+    if (watch) { watch.setAttribute('aria-pressed', String(state.watchOnly)); }
+    if (slug) { openDetail(slug); }
+  }
+
+  boot();
+})();

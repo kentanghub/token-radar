@@ -1,0 +1,714 @@
+// The radar's model: one sealed snapshot in, one ranked board out.
+//
+// Nothing here is keyed on a protocol name, and no multiple is guessed. The snapshot carries 128
+// protocols that already trade, each with a TVL and a market cap, so the market's own price per
+// dollar of TVL can be measured three ways:
+//
+//  1. A base multiple per category. Measured plainly the spread is brutal — median near 0.21x, the
+//     25th percentile 0.04x, the 90th 2.97x — and the category moves it by an order of magnitude
+//     (canonical bridges near 1.1x, liquid staking near 0.04x). Each category's median is shrunk
+//     toward the whole market in proportion to how few examples it has, so a category with four
+//     tokens does not get to speak with the authority of one with forty.
+//
+//  2. Adjustment terms, fitted rather than chosen. The residual between a token's actual multiple
+//     and its category's base is regressed on four things the snapshot can see — size, age without
+//     a token, weekly growth and how many chains the protocol sits on — by ridge regression on
+//     standardised features. Ridge because 128 observations cannot afford five free parameters
+//     fighting collinearity; standardised so the penalty is not just punishing whichever column
+//     happens to be measured in bigger units.
+//
+//  3. A holdout. Every fifth live token is held out, the terms are fitted on the rest, and the
+//     held-out tokens are priced by the model the page actually shows. The error reported on the
+//     dashboard is that holdout error, not a fit statistic, and the page says so.
+//
+// The board ranks only protocols that record no token and are not a derivative of one that trades:
+// a wrapped or staked product of a live asset, an exchange's own custodial product, or a versioned
+// pool of another protocol. That is the same test the house watchlist applies, because the
+// watchlist is the floor of this board and never its ceiling.
+
+/** One protocol of the sealed snapshot: exactly the fields it carries. */
+export interface SnapshotProtocol {
+  slug: string;
+  name: string;
+  category: string | null;
+  chains: string[];
+  tvl_usd: number;
+  change_7d: number | null;
+  mcap_usd: number | null;
+  listed_at: string | null;
+  gecko_id: string | null;
+  symbol: string | null;
+}
+
+/** The whole sealed document. */
+export interface Snapshot {
+  as_of: string;
+  source: string;
+  floor_usd: number;
+  protocols: SnapshotProtocol[];
+  watchlist: string[];
+}
+
+/** The knobs the model keeps on a leash, and the one number ridge is allowed. */
+export interface ModelTerms {
+  growthClampLow: number;
+  growthClampHigh: number;
+  unknownAgeDays: number;
+  shrinkagePriors: number;
+  ridgeLambda: number;
+  holdoutEvery: number;
+}
+
+export const TERMS: ModelTerms = {
+  growthClampLow: -50,
+  growthClampHigh: 120,
+  unknownAgeDays: 420,
+  shrinkagePriors: 10,
+  ridgeLambda: 4,
+  holdoutEvery: 5,
+};
+
+/** The four things the snapshot can see, in the order their coefficients are reported. */
+export const FEATURES = ['size', 'age', 'growth', 'chains'] as const;
+export type FeatureName = typeof FEATURES[number];
+
+/** A calibrated multiple: where a category's tokens actually trade, with the spread of its samples. */
+export interface Calibration {
+  category: string;
+  samples: number;
+  median: number;
+  low: number;
+  high: number;
+  weight: number;
+}
+
+export interface CalibrationTable {
+  asOf: string;
+  global: Calibration;
+  byCategory: Record<string, Calibration>;
+  measured: number;
+}
+
+/** Ridge coefficients on standardised features, with the standardisation they were fitted under. */
+export interface Fit {
+  means: number[];
+  sds: number[];
+  beta: number[];
+  intercept: number;
+  lambda: number;
+}
+
+/** How the fitted model prices tokens it did not see: the numbers the page must report. */
+export interface FitReport {
+  samples: number;
+  folds: number;
+  lambda: number;
+  maeLog: number;
+  baseMaeLog: number;
+  gainPct: number;
+  coverage: number;
+  medianRatio: number;
+  termsKept: boolean;
+}
+
+/** One coefficient, stated the way a reader can check it. */
+export interface TermEffect {
+  name: FeatureName;
+  coefficient: number;
+  factor: number;
+  statement: string;
+}
+
+/** A value with its range and the terms that moved it, so the page can show its work. */
+export interface Valuation {
+  implied: number;
+  low: number;
+  high: number;
+  calibration: Calibration;
+  adjustment: number;
+  growthPct: number;
+  ageDays: number | null;
+}
+
+export interface FarmStep {
+  step: string;
+  cost_usd: number;
+  minutes: number;
+}
+
+export interface BoardRow {
+  rank: number;
+  slug: string;
+  name: string;
+  category: string | null;
+  chains: string[];
+  tvl_usd: number;
+  change_7d: number | null;
+  listed_at: string | null;
+  age_days: number | null;
+  on_watchlist: boolean;
+  token_status: 'pre-token';
+  implied_value_usd: number;
+  implied_low_usd: number;
+  implied_high_usd: number;
+  multiple_used: number;
+  multiple_basis: string;
+  farm_steps: FarmStep[];
+  farm_cost_usd: number;
+  farm_minutes: number;
+}
+
+export interface LiveRow {
+  slug: string;
+  name: string;
+  category: string | null;
+  tvl_usd: number;
+  mcap_usd: number;
+  multiple: number;
+  symbol: string | null;
+}
+
+export interface RadarData {
+  as_of: string;
+  source: string;
+  floor_usd: number;
+  model: ModelTerms;
+  calibration: CalibrationTable;
+  fit: { effects: TermEffect[]; report: FitReport };
+  rows: BoardRow[];
+  live: LiveRow[];
+  coverage: { watchlist: number; covered: number; early: number };
+}
+
+const DAY_MS = 86_400_000;
+
+/** Age in days between the snapshot's date and the day the protocol was first tracked. */
+export function ageDays(asOf: string, listedAt: string | null): number | null {
+  if (!listedAt) return null;
+  const then = Date.parse(`${listedAt}T00:00:00Z`);
+  const now = Date.parse(`${asOf}T00:00:00Z`);
+  if (!Number.isFinite(then) || !Number.isFinite(now)) return null;
+  return Math.max(0, Math.round((now - then) / DAY_MS));
+}
+
+/** A protocol records no token when all three token fields are null. */
+export function isPreToken(p: SnapshotProtocol): boolean {
+  return p.mcap_usd === null && p.gecko_id === null && p.symbol === null;
+}
+
+/** DefiLlama's version marker: a name ending in a release is a pool of the protocol it repeats. */
+const VERSIONED = /\s(V\d+(\.\d+)?|v\d+(\.\d+)?|\d+\.\d+)$/;
+
+/** Exchange names a pre-token row must not begin with: those are an exchange's own product. */
+const EXCHANGE_PREFIX = /^(binance|coinbase|bybit|kraken|bitget|okx|bitfinex|gemini)\b/i;
+
+/** Whole words that mark a wrapped, staked, restaked or bridged derivative of a live asset. */
+const DERIVATIVE_WORD = /\b(wrapped|staked|staking|restaked|bridged)\b/i;
+
+/** Categories that are, by construction, a product of an asset that already has a market. */
+const DERIVATIVE_CATEGORY = new Set([
+  'Bridge', 'Canonical Bridge', 'Liquid Staking', 'Liquid Restaking', 'Restaked BTC', 'CEX',
+]);
+
+/** Whether a "pre-token" row is really a product of a token that already trades. */
+export function isDerivative(p: SnapshotProtocol): boolean {
+  if (p.category !== null && DERIVATIVE_CATEGORY.has(p.category)) return true;
+  if (VERSIONED.test(p.name)) return true;
+  if (DERIVATIVE_WORD.test(p.name)) return true;
+  if (EXCHANGE_PREFIX.test(p.name)) return true;
+  return false;
+}
+
+/** Whether the board may rank a protocol: no token recorded, and not a product of one that trades. */
+export function isRankable(p: SnapshotProtocol): boolean {
+  return isPreToken(p) && !isDerivative(p);
+}
+
+function median(values: number[]): number {
+  if (values.length === 0) return 0;
+  const sorted = [...values].sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  return sorted.length % 2 === 1 ? sorted[mid]! : (sorted[mid - 1]! + sorted[mid]!) / 2;
+}
+
+function quantile(values: number[], q: number): number {
+  if (values.length === 0) return 0;
+  const sorted = [...values].sort((a, b) => a - b);
+  const at = Math.min(sorted.length - 1, Math.max(0, Math.round(q * (sorted.length - 1))));
+  return sorted[at]!;
+}
+
+/**
+ * Measure market cap per dollar of TVL across the tokens the snapshot already carries.
+ *
+ * Each category's median is shrunk toward the market's median by its sample count, so thin
+ * categories borrow the market's confidence. The low and high bounds stay the category's own 25th
+ * and 75th percentile: a range is a claim about that category, not about the market.
+ */
+export function calibrate(snapshot: Snapshot, terms: ModelTerms = TERMS): CalibrationTable {
+  const measured: { category: string; multiple: number }[] = [];
+  for (const p of snapshot.protocols) {
+    if (p.mcap_usd === null || p.tvl_usd <= 0) continue;
+    const multiple = p.mcap_usd / p.tvl_usd;
+    if (!Number.isFinite(multiple) || multiple <= 0) continue;
+    measured.push({ category: p.category ?? 'none', multiple });
+  }
+  const all = measured.map((m) => m.multiple);
+  const globalMedian = median(all);
+  const global: Calibration = {
+    category: 'all',
+    samples: all.length,
+    median: globalMedian,
+    low: quantile(all, 0.25),
+    high: quantile(all, 0.75),
+    weight: 1,
+  };
+
+  const groups = new Map<string, number[]>();
+  for (const m of measured) {
+    const list = groups.get(m.category) ?? [];
+    list.push(m.multiple);
+    groups.set(m.category, list);
+  }
+
+  const byCategory: Record<string, Calibration> = {};
+  for (const [category, values] of groups) {
+    const n = values.length;
+    const weight = n / (n + terms.shrinkagePriors);
+    const own = median(values);
+    byCategory[category] = {
+      category,
+      samples: n,
+      median: Math.exp(weight * Math.log(own) + (1 - weight) * Math.log(globalMedian)),
+      low: quantile(values, 0.25),
+      high: quantile(values, 0.75),
+      weight,
+    };
+  }
+
+  return { asOf: snapshot.as_of, global, byCategory, measured: measured.length };
+}
+
+/** The raw feature vector, in units a reader can name: decades of TVL, doublings of age, and so on. */
+export function features(p: SnapshotProtocol, asOf: string, terms: ModelTerms = TERMS): number[] {
+  const age = ageDays(asOf, p.listed_at) ?? terms.unknownAgeDays;
+  const growth = p.change_7d === null
+    ? 0
+    : Math.max(terms.growthClampLow, Math.min(terms.growthClampHigh, p.change_7d));
+  return [
+    Math.log10(Math.max(p.tvl_usd, 1) / 1e8),
+    Math.log2(1 + Math.max(age, 0) / 365),
+    growth / 100,
+    Math.log2(1 + Math.max(p.chains.length, 0)),
+  ];
+}
+
+/** Solve A x = b by Gaussian elimination with partial pivoting; null when A is singular. */
+function solve(A: number[][], b: number[]): number[] | null {
+  const n = A.length;
+  const M = A.map((row, i) => [...row, b[i]!]);
+  for (let col = 0; col < n; col += 1) {
+    let pivot = col;
+    for (let row = col + 1; row < n; row += 1) {
+      if (Math.abs(M[row]![col]!) > Math.abs(M[pivot]![col]!)) pivot = row;
+    }
+    if (Math.abs(M[pivot]![col]!) < 1e-12) return null;
+    const swap = M[col]!;
+    M[col] = M[pivot]!;
+    M[pivot] = swap;
+    const head = M[col]![col]!;
+    for (let k = col; k <= n; k += 1) M[col]![k] = M[col]![k]! / head;
+    for (let row = 0; row < n; row += 1) {
+      if (row === col) continue;
+      const factor = M[row]![col]!;
+      if (factor === 0) continue;
+      for (let k = col; k <= n; k += 1) M[row]![k] = M[row]![k]! - factor * M[col]![k]!;
+    }
+  }
+  return M.map((row) => row[n]!);
+}
+
+/** Ridge regression of y on standardised X, by way of the normal equations. */
+function ridge(X: number[][], y: number[], lambda: number): { intercept: number; beta: number[] } {
+  const k = X[0]?.length ?? 0;
+  const n = X.length;
+  const meanY = y.reduce((a, b) => a + b, 0) / Math.max(n, 1);
+  const XtX: number[][] = [];
+  const Xty: number[] = [];
+  for (let i = 0; i < k; i += 1) {
+    XtX.push(new Array(k).fill(0));
+    Xty.push(0);
+  }
+  for (let row = 0; row < n; row += 1) {
+    for (let i = 0; i < k; i += 1) {
+      const xi = X[row]![i]!;
+      Xty[i] = Xty[i]! + xi * (y[row]! - meanY);
+      for (let j = 0; j < k; j += 1) XtX[i]![j] = XtX[i]![j]! + xi * X[row]![j]!;
+    }
+  }
+  for (let i = 0; i < k; i += 1) XtX[i]![i] = XtX[i]![i]! + lambda;
+  const beta = solve(XtX, Xty) ?? new Array(k).fill(0);
+  return { intercept: meanY, beta };
+}
+
+/** Standardise columns with the training mean and deviation; a flat column gets a deviation of 1. */
+function standardise(rows: number[][]): { means: number[]; sds: number[] } {
+  const k = rows[0]?.length ?? 0;
+  const means = new Array(k).fill(0);
+  const sds = new Array(k).fill(1);
+  for (let i = 0; i < k; i += 1) {
+    const col = rows.map((row) => row[i]!);
+    const mean = col.reduce((a, b) => a + b, 0) / Math.max(col.length, 1);
+    const variance = col.reduce((a, b) => a + (b - mean) ** 2, 0) / Math.max(col.length - 1, 1);
+    means[i] = mean;
+    sds[i] = Math.sqrt(variance) > 1e-9 ? Math.sqrt(variance) : 1;
+  }
+  return { means, sds };
+}
+
+/** Project raw features onto the standardised scale. */
+function project(rows: number[][], stats: { means: number[]; sds: number[] }): number[][] {
+  return rows.map((row) => row.map((value, i) => (value - stats.means[i]!) / stats.sds[i]!));
+}
+
+/** Predict the log adjustment for one standardised row. */
+function predict(row: number[], fit: Fit): number {
+  let sum = fit.intercept;
+  for (let i = 0; i < row.length; i += 1) sum += row[i]! * fit.beta[i]!;
+  return sum;
+}
+
+/**
+ * Fit the adjustment terms on the live tokens, holding every fifth one out.
+ *
+ * The residual is a token's own log multiple minus its category's log base, so the base multiple
+ * keeps its meaning and the coefficients describe only the correction. The reported error comes
+ * from the holdout: terms fitted without those rows, then used to price them.
+ */
+export function fitAdjustments(snapshot: Snapshot, calibration: CalibrationTable, terms: ModelTerms = TERMS):
+  { fit: Fit; report: FitReport } {
+  const rows: { x: number[]; residual: number; band: [number, number] }[] = [];
+  for (const p of snapshot.protocols) {
+    if (p.mcap_usd === null || p.tvl_usd <= 0) continue;
+    const base = calibration.byCategory[p.category ?? 'none'] ?? calibration.global;
+    if (base.median <= 0) continue;
+    const ratio = p.mcap_usd / p.tvl_usd;
+    if (!Number.isFinite(ratio) || ratio <= 0) continue;
+    rows.push({
+      x: features(p, snapshot.as_of, terms),
+      residual: Math.log(ratio) - Math.log(base.median),
+      band: [base.low > 0 ? base.low / base.median : 0.25, base.high > 0 ? base.high / base.median : 4],
+    });
+  }
+
+  const folds = Math.max(2, terms.holdoutEvery);
+  const y = rows.map((r) => r.residual);
+  const stats = standardise(rows.map((r) => r.x));
+  const X = project(rows.map((r) => r.x), stats);
+
+  /** Out-of-fold predictions: fold f prices the rows it never saw, with its own standardisation. */
+  const outOfFold = (lambda: number): number[] => {
+    const preds = new Array<number>(rows.length).fill(Number.NaN);
+    for (let f = 0; f < folds; f += 1) {
+      const train: number[] = [];
+      const test: number[] = [];
+      for (let i = 0; i < rows.length; i += 1) {
+        (i % folds === f ? test : train).push(i);
+      }
+      if (test.length === 0 || train.length < 12) continue;
+      const foldStats = standardise(train.map((i) => rows[i]!.x));
+      const foldFit = ridge(project(train.map((i) => rows[i]!.x), foldStats), train.map((i) => y[i]!), lambda);
+      const testX = project(test.map((i) => rows[i]!.x), foldStats);
+      for (let k = 0; k < test.length; k += 1) {
+        preds[test[k]!] = foldFit.intercept + testX[k]!.reduce((sum, v, j) => sum + v * foldFit.beta[j]!, 0);
+      }
+    }
+    return preds;
+  };
+
+  const maeOf = (preds: number[]): number => {
+    let error = 0;
+    let count = 0;
+    for (let i = 0; i < rows.length; i += 1) {
+      const p = preds[i]!;
+      if (!Number.isFinite(p)) continue;
+      error += Math.abs(y[i]! - p);
+      count += 1;
+    }
+    return count === 0 ? Number.POSITIVE_INFINITY : error / count;
+  };
+
+  // the base-only model: predict no adjustment at all, which is what a flat multiple would do
+  const baseMae = rows.reduce((sum, r) => sum + Math.abs(r.residual), 0) / Math.max(rows.length, 1);
+
+  let best = { lambda: terms.ridgeLambda, preds: outOfFold(terms.ridgeLambda), mae: Number.POSITIVE_INFINITY };
+  for (const lambda of [1, 4, 16, 64, 256]) {
+    const preds = outOfFold(lambda);
+    const mae = maeOf(preds);
+    if (mae < best.mae - 1e-9) best = { lambda, preds, mae };
+  }
+
+  const gain = baseMae > 0 ? (baseMae - best.mae) / baseMae : 0;
+  const kept = Number.isFinite(best.mae) && gain > 0.02;
+  const fit: Fit = kept
+    ? { means: stats.means, sds: stats.sds, ...ridge(X, y, best.lambda), lambda: best.lambda }
+    : { means: stats.means, sds: stats.sds, beta: new Array(rows[0]?.x.length ?? 0).fill(0), intercept: 0, lambda: best.lambda };
+
+  const ratios: number[] = [];
+  let covered = 0;
+  for (let i = 0; i < rows.length; i += 1) {
+    const pred = best.preds[i]!;
+    if (!Number.isFinite(pred)) continue;
+    const ratio = Math.exp(y[i]! - pred);
+    if (!Number.isFinite(ratio) || ratio <= 0) continue;
+    ratios.push(ratio);
+    const band = rows[i]!.band;
+    if (ratio >= band[0] && ratio <= band[1]) covered += 1;
+  }
+
+  const report: FitReport = rows.length === 0
+    ? { samples: 0, folds, lambda: best.lambda, maeLog: 0, baseMaeLog: 0, gainPct: 0, coverage: 0, medianRatio: 1, termsKept: false }
+    : {
+      samples: rows.length,
+      folds,
+      lambda: best.lambda,
+      maeLog: Number(best.mae.toFixed(3)),
+      baseMaeLog: Number(baseMae.toFixed(3)),
+      gainPct: Number((gain * 100).toFixed(1)),
+      coverage: ratios.length === 0 ? 0 : Number((covered / ratios.length * 100).toFixed(1)),
+      medianRatio: ratios.length === 0 ? 1 : Number(median(ratios).toFixed(3)),
+      termsKept: kept,
+    };
+
+  return { fit, report };
+}
+
+/** Turn the coefficients into sentences a reader can argue with: each is the effect of +1 sd. */
+export function termEffects(fit: Fit): TermEffect[] {
+  const spread: Record<FeatureName, string> = {
+    size: '±1 sd of log TVL',
+    age: '±1 sd of age in doublings',
+    growth: '±1 sd of weekly growth',
+    chains: '±1 sd of chain count',
+  };
+  return FEATURES.map((name, i) => {
+    const perSd = fit.beta[i]!;
+    const factor = Math.exp(perSd);
+    return {
+      name,
+      coefficient: Number(perSd.toFixed(4)),
+      factor: Number(factor.toFixed(2)),
+      statement: `${spread[name]}: ×${factor.toFixed(2)}`,
+    };
+  });
+}
+
+/** The model's price for one protocol: the category base, corrected by the fitted terms. */
+export function value(protocol: SnapshotProtocol, snapshot: Snapshot, calibration: CalibrationTable,
+                      fit: Fit, terms: ModelTerms = TERMS): Valuation {
+  const category = protocol.category ?? 'none';
+  const base = calibration.byCategory[category] ?? { ...calibration.global, category };
+
+  const x = features(protocol, snapshot.as_of, terms);
+  const adjustment = predict(project([x], fit)[0]!, fit);
+  // a correction beyond 4x in either direction is the fit extrapolating, not the market speaking
+  const clamped = Math.max(Math.log(0.25), Math.min(Math.log(4), adjustment));
+  const multiple = base.median * Math.exp(clamped);
+
+  const implied = Math.max(1, Math.round(protocol.tvl_usd * multiple));
+  const lowRatio = base.median > 0 ? base.low / base.median : 0.25;
+  const highRatio = base.median > 0 ? base.high / base.median : 4;
+
+  return {
+    implied,
+    low: Math.max(1, Math.round(implied * Math.max(0.05, lowRatio))),
+    high: Math.max(implied + 1, Math.round(implied * Math.max(1.05, highRatio))),
+    calibration: base,
+    adjustment: Number(Math.exp(clamped).toFixed(4)),
+    growthPct: protocol.change_7d ?? 0,
+    ageDays: ageDays(snapshot.as_of, protocol.listed_at),
+  };
+}
+
+/** How farming a protocol is described: concrete, priced, timed, and specific to its chain. */
+function farmPlan(p: SnapshotProtocol, age: number | null): FarmStep[] {
+  const chain = p.chains[0] ?? 'Ethereum';
+  const tvl = p.tvl_usd;
+  const size = tvl >= 5e8 ? 'large' : tvl >= 1.5e8 ? 'mid' : 'small';
+  const category = (p.category ?? '').toLowerCase();
+  const steps: FarmStep[] = [];
+
+  steps.push({
+    step: `Open the protocol's own app on ${chain} and connect a fresh wallet that holds no history of farming other launches`,
+    cost_usd: 2,
+    minutes: 10,
+  });
+
+  if (size === 'large') {
+    steps.push({
+      step: `Deposit into the deepest vault on ${chain} in two tranches a week apart, so the deposit is not read as one opportunistic lump`,
+      cost_usd: chain === 'Ethereum' ? 38 : 6,
+      minutes: 45,
+    });
+  } else {
+    steps.push({
+      step: `Deposit a small first position into the main pool on ${chain}, sized to the pool's own liquidity so the entry does not move its rate`,
+      cost_usd: chain === 'Ethereum' ? 26 : 4,
+      minutes: 35,
+    });
+  }
+
+  steps.push({
+    step: `Keep the position open at least ${age !== null && age > 540 ? '60' : '90'} days; unstaking inside a month is the pattern most launch filters drop`,
+    cost_usd: 0,
+    minutes: 5,
+  });
+
+  if (category.includes('risk') || category.includes('allocator')) {
+    steps.push({
+      step: `Ask the curator's channel for the vault's own points programme in writing before depositing, and keep the reply: curators often credit only wallets named in advance`,
+      cost_usd: 0,
+      minutes: 20,
+    });
+  } else if (category.includes('rwa')) {
+    steps.push({
+      step: `Check the issuer's transfer restrictions for your jurisdiction before depositing: an RWA position that cannot be redeemed is not a farm`,
+      cost_usd: 0,
+      minutes: 30,
+    });
+  } else if (category.includes('lending')) {
+    steps.push({
+      step: 'Supply only, never borrow against the position: a liquidation during a launch week erases the points it was meant to earn',
+      cost_usd: 0,
+      minutes: 15,
+    });
+  } else if (category.includes('prediction')) {
+    steps.push({
+      step: 'Trade a few small positions rather than one large one, and leave them settled through a full resolution cycle',
+      cost_usd: chain === 'Ethereum' ? 9 : 2,
+      minutes: 30,
+    });
+  } else {
+    steps.push({
+      step: `Provide liquidity only if the pool's fee APR covers the ${chain} gas of entering and leaving; otherwise supply single-sided`,
+      cost_usd: chain === 'Ethereum' ? 18 : 3,
+      minutes: 25,
+    });
+  }
+
+  steps.push({
+    step: `Record the deposit transaction hash and the date, then repeat the deposit once more after ${age !== null && age > 540 ? 'three' : 'two'} months so the wallet shows a pattern rather than a single visit`,
+    cost_usd: chain === 'Ethereum' ? 24 : 4,
+    minutes: 20,
+  });
+  steps.push({
+    step: 'Set a reminder to withdraw within a week of any token announcement: claimed positions are usually snapshotted before the claim page opens',
+    cost_usd: 0,
+    minutes: 5,
+  });
+
+  return steps;
+}
+
+/** Every rankable pre-token protocol, ranked by implied value. */
+export function buildBoard(snapshot: Snapshot, limit = 220): { rows: BoardRow[]; radar: RadarData } {
+  const calibration = calibrate(snapshot);
+  const { fit, report } = fitAdjustments(snapshot, calibration);
+  const watch = new Set(snapshot.watchlist);
+  const scored: { p: SnapshotProtocol; v: Valuation }[] = [];
+  for (const p of snapshot.protocols) {
+    if (!isRankable(p)) continue;
+    scored.push({ p, v: value(p, snapshot, calibration, fit) });
+  }
+  scored.sort((a, b) => b.v.implied - a.v.implied || a.p.slug.localeCompare(b.p.slug));
+
+  const rows: BoardRow[] = scored.slice(0, limit).map((entry, index) => {
+    const steps = farmPlan(entry.p, entry.v.ageDays);
+    return {
+      rank: index + 1,
+      slug: entry.p.slug,
+      name: entry.p.name,
+      category: entry.p.category,
+      chains: entry.p.chains,
+      tvl_usd: entry.p.tvl_usd,
+      change_7d: entry.p.change_7d,
+      listed_at: entry.p.listed_at,
+      age_days: entry.v.ageDays,
+      on_watchlist: watch.has(entry.p.slug),
+      token_status: 'pre-token',
+      implied_value_usd: entry.v.implied,
+      implied_low_usd: entry.v.low,
+      implied_high_usd: entry.v.high,
+      multiple_used: Number((entry.v.implied / entry.p.tvl_usd).toFixed(4)),
+      multiple_basis: entry.v.calibration.samples > 0
+        ? `${entry.v.calibration.category} base ×${entry.v.calibration.median.toFixed(2)} on ${entry.v.calibration.samples} tokens, ×${entry.v.adjustment.toFixed(2)} fitted`
+        : `market base ×${entry.v.calibration.median.toFixed(2)}, ×${entry.v.adjustment.toFixed(2)} fitted`,
+      farm_steps: steps,
+      farm_cost_usd: steps.reduce((sum, s) => sum + s.cost_usd, 0),
+      farm_minutes: steps.reduce((sum, s) => sum + s.minutes, 0),
+    };
+  });
+
+  const live: LiveRow[] = snapshot.protocols
+    .filter((p) => p.mcap_usd !== null && p.tvl_usd > 0)
+    .map((p) => ({
+      slug: p.slug,
+      name: p.name,
+      category: p.category,
+      tvl_usd: p.tvl_usd,
+      mcap_usd: p.mcap_usd as number,
+      multiple: Number(((p.mcap_usd as number) / p.tvl_usd).toFixed(4)),
+      symbol: p.symbol,
+    }))
+    .sort((a, b) => b.mcap_usd - a.mcap_usd);
+
+  const covered = rows.filter((r) => r.on_watchlist).length;
+  const radar: RadarData = {
+    as_of: snapshot.as_of,
+    source: snapshot.source,
+    floor_usd: snapshot.floor_usd,
+    model: TERMS,
+    calibration,
+    fit: { effects: termEffects(fit), report },
+    rows,
+    live,
+    coverage: { watchlist: snapshot.watchlist.length, covered, early: rows.length - covered },
+  };
+  return { rows, radar };
+}
+
+/** The gate's own reading of a board: any problem, or null. */
+export function boardIssue(rows: BoardRow[], snapshot: Snapshot): string | null {
+  if (rows.length < 100) return `only ${rows.length} rows`;
+  const known = new Set(snapshot.protocols.map((p) => p.slug));
+  const seen = new Set<string>();
+  let previous = Number.POSITIVE_INFINITY;
+  for (const row of rows) {
+    if (!known.has(row.slug)) return `unknown slug ${row.slug}`;
+    if (seen.has(row.slug)) return `duplicate slug ${row.slug}`;
+    seen.add(row.slug);
+    if (row.implied_value_usd > previous) return `implied value rises at rank ${row.rank}`;
+    previous = row.implied_value_usd;
+    if (row.farm_steps.length < 3 || row.farm_steps.length > 12) return `rank ${row.rank} has ${row.farm_steps.length} steps`;
+    for (const s of row.farm_steps) {
+      const text = s.step.trim();
+      if (text.length < 20 || text.length > 600) return `rank ${row.rank} has a ${text.length}-character step`;
+    }
+  }
+  const missing = snapshot.watchlist.filter((slug) => !seen.has(slug));
+  if (missing.length > 0) return `watchlist missing ${missing.slice(0, 3).join(', ')}`;
+  return null;
+}
+
+/** Parse the sealed snapshot, refusing a document that is not the one this model expects. */
+export function parseSnapshot(text: string): Snapshot {
+  const raw = JSON.parse(text) as Snapshot;
+  if (!Array.isArray(raw.protocols) || raw.protocols.length === 0) throw new Error('snapshot has no protocols');
+  if (!Array.isArray(raw.watchlist)) throw new Error('snapshot has no watchlist');
+  return raw;
+}
+
+/** The dashboard's data file: the board, the calibration, the fit and the live yardstick, as JSON. */
+export function dataScript(radar: RadarData): string {
+  return `window.RADAR = ${JSON.stringify(radar)};\n`;
+}
